@@ -26,9 +26,15 @@ export function TopNav({
         <button
           type="button"
           onClick={() => onSelectTab('studio')}
-          className="text-lg font-bold tracking-tight text-[#111318] hover:text-[#1D4ED8] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          className="inline-flex items-center gap-2.5 text-lg font-bold tracking-tight text-[#111318] hover:text-[#1D4ED8] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
         >
-          ViMM-Cap
+          <img
+            src="/favicon.svg"
+            alt=""
+            aria-hidden="true"
+            className="w-7 h-7 rounded-lg shrink-0"
+          />
+          <span>ViMM-Cap</span>
         </button>
 
         {/* Zone 2: Clean Single-Line Navigation Links */}
