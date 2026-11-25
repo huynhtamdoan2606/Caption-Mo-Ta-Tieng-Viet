@@ -4,13 +4,12 @@ import multer from 'multer';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
-import { createServer as createViteServer } from 'vite';
 import {
   FASTAPI_INFERENCE_SCRIPT,
   HF_SPACES_APP_PY,
   HF_SPACES_DOCKERFILE,
   HF_SPACES_REQUIREMENTS,
-} from './src/data/inferenceTemplate';
+} from './src/data/inferenceTemplate.ts';
 import {
   ALLOWED_IMAGE_MIME_TYPES,
   DEFAULT_CUSTOM_ENDPOINT,
@@ -21,8 +20,8 @@ import {
   parseGradioSseOutput,
   stripDataUrlPrefix,
   validateCustomEndpointUrl,
-} from './src/utils/captionUtils';
-import type { CaptionStyle } from './src/types/caption';
+} from './src/utils/captionUtils.ts';
+import type { CaptionStyle } from './src/types/caption.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -618,6 +617,7 @@ async function startServer() {
   });
 
   if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
@@ -637,7 +637,7 @@ async function startServer() {
   }
 
   const server = app.listen(PORT, '0.0.0.0', () => {
-    console.log(`ViệtCaption server listening on http://0.0.0.0:${PORT}`);
+    console.log(`ViMM-Cap server listening on http://0.0.0.0:${PORT}`);
   });
   // Giữ kết nối mở đủ lâu cho các lượt suy luận CPU dự phòng trên Hugging Face Spaces
   server.requestTimeout = 300_000;
@@ -646,6 +646,6 @@ async function startServer() {
 }
 
 startServer().catch((err) => {
-  console.error('Failed to start ViệtCaption server:', err);
+  console.error('Failed to start ViMM-Cap server:', err);
   process.exit(1);
 });
