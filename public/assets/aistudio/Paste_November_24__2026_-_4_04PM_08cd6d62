@@ -1,0 +1,958 @@
+import torch
+
+print("CUDA:", torch.cuda.is_available())
+print("Số GPU:", torch.cuda.device_count())
+
+for i in range(torch.cuda.device_count()):
+    print(i, torch.cuda.get_device_name(i))
+
+!pip install -q transformers==4.51.3 peft==0.15.2 accelerate==1.6.0 bitsandbytes==0.46.1 safetensors==0.5.3
+import torch
+import transformers
+import bitsandbytes as bnb
+
+print("PyTorch:", torch.__version__)
+print("Transformers:", transformers.__version__)
+print("bitsandbytes:", bnb.__version__)
+print("CUDA:", torch.cuda.is_available())
+
+if torch.cuda.is_available():
+    print("GPU:", torch.cuda.get_device_name(0))
+
+import sys
+import importlib.metadata as md
+import torch
+
+print("Python:", sys.version)
+print("PyTorch:", torch.__version__)
+print("CUDA available:", torch.cuda.is_available())
+
+for pkg in ["transformers", "bitsandbytes", "accelerate"]:
+    try:
+        print(f"{pkg}: {md.version(pkg)}")
+    except md.PackageNotFoundError:
+        print(f"{pkg}: CHƯA CÀI")
+
+try:
+    import bitsandbytes as bnb
+    print("bitsandbytes import: OK")
+    print("CUDA kernels:", getattr(bnb, "cuda_specs", None))
+except Exception as e:
+    print("bitsandbytes import ERROR:", repr(e))
+
+try:
+    import accelerate
+    print("accelerate import: OK")
+except Exception as e:
+    print("accelerate import ERROR:", repr(e))
+
+import transformers
+from transformers.utils import (
+    is_bitsandbytes_available,
+    is_accelerate_available,
+)
+
+print("Transformers:", transformers.__version__)
+print("bitsandbytes available:", is_bitsandbytes_available())
+print("accelerate available:", is_accelerate_available())
+
+try:
+    from transformers import BitsAndBytesConfig
+    config = BitsAndBytesConfig(
+        load_in_4bit=True,
+        bnb_4bit_quant_type="nf4",
+        bnb_4bit_use_double_quant=True,
+    )
+    print("BitsAndBytesConfig: OK")
+    print(config)
+except Exception as e:
+    print("BitsAndBytesConfig ERROR:", repr(e))
+
+import transformers.utils.import_utils as iu
+import importlib.util
+
+print("bitsandbytes module:", importlib.util.find_spec("bitsandbytes"))
+print("_bitsandbytes_available:", getattr(iu, "_bitsandbytes_available", "không tìm thấy"))
+print("torch available:", iu.is_torch_available())
+
+import torch
+print("CUDA available:", torch.cuda.is_available())
+print("CUDA version:", torch.version.cuda)
+
+try:
+    import bitsandbytes
+    print("bnb version:", bitsandbytes.__version__)
+    print("bnb path:", bitsandbytes.__file__)
+except Exception as e:
+    print("bnb error:", repr(e))
+
+import transformers
+import transformers.utils as U
+import inspect
+
+print("Transformers:", transformers.__version__)
+print("Hàm kiểm tra:", inspect.getsource(U.is_bitsandbytes_available))
+
+print("bitsandbytes available:", U.is_bitsandbytes_available.cache_info())
+print("Kết quả hiện tại:", U.is_bitsandbytes_available())
+import inspect
+import transformers.utils as U
+
+print(inspect.getsource(U.is_bitsandbytes_available))
+
+U.is_bitsandbytes_available.cache_clear()
+
+print("Sau khi xóa cache:", U.is_bitsandbytes_available())
+print("Cache:", U.is_bitsandbytes_available.cache_info())
+import transformers
+import transformers.utils as U
+
+print("Transformers:", transformers.__version__)
+print("bitsandbytes available:", U.is_bitsandbytes_available())
+print("accelerate available:", U.is_accelerate_available())
+
+import transformers
+import transformers.utils as U
+import bitsandbytes
+import accelerate
+import torch
+
+print("Transformers:", transformers.__version__)
+print("Transformers path:", transformers.__file__)
+print("bitsandbytes:", bitsandbytes.__version__)
+print("accelerate:", accelerate.__version__)
+print("PyTorch:", torch.__version__)
+print("CUDA:", torch.cuda.is_available())
+
+print(
+    "Has multi-backend check:",
+    hasattr(U, "is_bitsandbytes_multi_backend_available")
+)
+print(
+    "bitsandbytes available:",
+    U.is_bitsandbytes_available()
+)
+
+from pathlib import Path
+import gc
+import importlib.util
+import json
+import sys
+import textwrap
+
+import torch
+from PIL import Image, ImageOps, UnidentifiedImageError
+from IPython.display import display
+
+# ============================================================
+# 1. ĐƯỜNG DẪN
+# ============================================================
+SCRIPT_PATH = Path(
+    "/kaggle/input/datasets/dochau15/train-captioner-2gpu/"
+    "train_captioner_2gpu.py"
+)
+
+BUNDLE_PATH = Path(
+    "/kaggle/input/datasets/oanhunh/vi-caption-v5-full-checkpoint/"
+    "vi_caption_v5_full_main_proposed_resume.ckpt"
+)
+
+NEW_CKPT = Path(
+    "/kaggle/input/datasets/dochau15/vi-caption-full-train-backup/"
+    "checkpoint_step21144/step-000021144-epoch-002-batch-000000"
+)
+
+IMAGE_DIR = Path(
+    "/kaggle/input/datasets/dochau15/datatestcoban/DataTest"
+)
+
+MAX_NEW_TOKENS = 256
+
+assert SCRIPT_PATH.is_file(), f"Không thấy script: {SCRIPT_PATH}"
+assert BUNDLE_PATH.is_file(), f"Không thấy bundle: {BUNDLE_PATH}"
+assert NEW_CKPT.is_dir(), f"Không thấy checkpoint: {NEW_CKPT}"
+assert IMAGE_DIR.is_dir(), f"Không thấy thư mục ảnh: {IMAGE_DIR}"
+
+for name in (
+    "projector.pt",
+    "adapter_model.safetensors",
+    "adapter_config.json",
+):
+    assert (NEW_CKPT / name).is_file(), f"Checkpoint thiếu {name}"
+
+if not torch.cuda.is_available():
+    raise RuntimeError("Hãy bật GPU trong Kaggle Settings.")
+
+# Lấy toàn bộ ảnh, kể cả trong thư mục con.
+image_extensions = {
+    ".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff"
+}
+
+image_paths = sorted(
+    (
+        p for p in IMAGE_DIR.rglob("*")
+        if p.is_file() and p.suffix.lower() in image_extensions
+    ),
+    key=lambda p: p.relative_to(IMAGE_DIR).as_posix().casefold(),
+)
+
+if not image_paths:
+    raise FileNotFoundError(f"Không tìm thấy ảnh trong {IMAGE_DIR}")
+
+# ============================================================
+# 2. NẠP CODE VÀ CẤU HÌNH GỐC
+# ============================================================
+spec = importlib.util.spec_from_file_location(
+    "caption_train_module", SCRIPT_PATH
+)
+trainmod = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = trainmod
+spec.loader.exec_module(trainmod)
+
+cache_dir = Path("/kaggle/working/checkpoint_bundle_extracted")
+
+if not cache_dir.exists() or not any(cache_dir.rglob("run_state.json")):
+    trainmod.safe_extract_bundle(BUNDLE_PATH, cache_dir)
+
+bundle_root = trainmod.find_bundle_root(cache_dir)
+run_state = json.loads(
+    (bundle_root / "run_state.json").read_text(encoding="utf-8")
+)
+
+# Giải phóng model cũ nếu chạy lại cell.
+if "model" in globals():
+    del model
+
+gc.collect()
+torch.cuda.empty_cache()
+torch.manual_seed(42)
+
+device = torch.device("cuda:0")
+
+# Nạp trực tiếp checkpoint step 21144 một lần cho cả thư mục.
+model, tokenizer, processor, dtype, cfg, revisions = trainmod.load_model(
+    bundle_root=bundle_root,
+    run_state=run_state,
+    checkpoint_dir=NEW_CKPT,
+    local_rank=0,
+    device=device,
+)
+model.eval()
+
+# ============================================================
+# 3. HÀM SINH CAPTION
+# ============================================================
+@torch.inference_mode()
+def caption_image(image):
+    # Padding giống lúc huấn luyện.
+    side = max(image.size)
+    pad_color = tuple(
+        round(x * 255) for x in processor.image_mean
+    )
+
+    padded = Image.new("RGB", (side, side), pad_color)
+    padded.paste(
+        image,
+        ((side - image.width) // 2, (side - image.height) // 2),
+    )
+
+    pixels = processor(
+        images=[padded],
+        return_tensors="pt",
+    ).pixel_values.to(device)
+
+    with torch.autocast("cuda", dtype=dtype):
+        output_ids = model.generate(
+            pixels,
+            max_new_tokens=MAX_NEW_TOKENS,
+        )
+
+    return tokenizer.decode(
+        output_ids[0].detach().cpu(),
+        skip_special_tokens=True,
+    ).strip()
+
+# ============================================================
+# 4. CHẠY TOÀN BỘ THƯ MỤC: ẢNH + CAPTION
+# ============================================================
+results = []
+
+for image_path in image_paths:
+    try:
+        with Image.open(image_path) as raw:
+            image = ImageOps.exif_transpose(raw).convert("RGB")
+    except (UnidentifiedImageError, OSError) as exc:
+        print(f"Bỏ qua ảnh không đọc được: {image_path.name} ({exc})")
+        continue
+
+    caption = caption_image(image)
+
+    # Giữ kết quả trong biến để dùng tiếp nếu cần.
+    results.append({
+        "image": str(image_path),
+        "caption": caption,
+    })
+
+    print(f"\n{image_path.relative_to(IMAGE_DIR)}")
+
+    # Chỉ thu nhỏ ảnh hiển thị, không thay đổi ảnh đưa vào model.
+    preview = image.copy()
+    preview.thumbnail((800, 600))
+    display(preview)
+
+    print(textwrap.fill(
+        caption or "(Caption rỗng)",
+        width=110,
+        break_long_words=False,
+        break_on_hyphens=False,
+    ))
+    print()
+
+
+from pathlib import Path
+import json
+import importlib.util
+import torch
+from PIL import Image, ImageOps
+import matplotlib.pyplot as plt
+
+# ============================================================
+# 1. ĐƯỜNG DẪN — sửa nếu thư mục của bạn khác
+# ============================================================
+SCRIPT_PATH = Path(
+    "/kaggle/input/datasets/dochau15/train-captioner-2gpu/"
+    "train_captioner_2gpu.py"
+)
+
+BUNDLE_PATH = Path(
+    "/kaggle/input/datasets/oanhunh/vi-caption-v5-full-checkpoint/"
+    "vi_caption_v5_full_main_proposed_resume.ckpt"
+)
+
+NEW_CKPT = Path(
+    "/kaggle/input/datasets/dochau15/vi-caption-full-train-backup/checkpoint_step21144/step-000021144-epoch-002-batch-000000"
+)
+
+# Để None thì tự chọn một ảnh trong COCO val2017.
+# Nếu muốn thử ảnh riêng, điền đường dẫn đầy đủ tới ảnh.
+IMAGE_PATH = None
+
+COCO_ROOT = Path(
+    "/kaggle/input/datasets/awsaf49/coco-2017-dataset/coco2017"
+)
+
+ 
+
+assert SCRIPT_PATH.is_file(), f"Không thấy script: {SCRIPT_PATH}"
+assert BUNDLE_PATH.exists(), f"Không thấy bundle gốc: {BUNDLE_PATH}"
+assert NEW_CKPT.is_dir(), f"Không thấy checkpoint mới: {NEW_CKPT}"
+
+for name in [
+    "projector.pt",
+    "adapter_model.safetensors",
+    "adapter_config.json",
+]:
+    assert (NEW_CKPT / name).is_file(), f"Checkpoint thiếu {name}"
+
+# ============================================================
+# 2. CHỌN ẢNH
+# ============================================================
+if IMAGE_PATH is None:
+    val_dir = COCO_ROOT / "val2017"
+    images = sorted(val_dir.glob("*.jpg"))
+    if not images:
+        raise FileNotFoundError(
+            f"Không tìm thấy ảnh trong {val_dir}. "
+            "Hãy sửa COCO_ROOT hoặc đặt IMAGE_PATH."
+        )
+    image_path = images[0]
+else:
+    image_path = Path(IMAGE_PATH)
+    assert image_path.is_file(), f"Không thấy ảnh: {image_path}"
+
+print("Ảnh kiểm thử:", image_path)
+
+# ============================================================
+# 3. NẠP ĐÚNG CODE VÀ KIẾN TRÚC TRAINING
+# ============================================================
+spec = importlib.util.spec_from_file_location(
+    "caption_train_module", str(SCRIPT_PATH)
+)
+trainmod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(trainmod)
+
+# Bundle đã được script training giải nén ở vị trí này.
+cache_dir = Path("/kaggle/working/checkpoint_bundle_extracted")
+
+if not cache_dir.exists() or not list(cache_dir.rglob("run_state.json")):
+    trainmod.safe_extract_bundle(BUNDLE_PATH, cache_dir)
+
+bundle_root = trainmod.find_bundle_root(cache_dir)
+run_state = json.loads(
+    (bundle_root / "run_state.json").read_text(encoding="utf-8")
+)
+old_ckpt = trainmod.best_checkpoint_dir(bundle_root, run_state)
+
+print("Bundle root:", bundle_root)
+print("Checkpoint gốc:", old_ckpt)
+print("Checkpoint mới:", NEW_CKPT)
+
+# ============================================================
+# 4. NẠP BASELINE (CHECKPOINT GỐC)
+# ============================================================
+device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+if device.type != "cuda":
+    raise RuntimeError("Hãy bật GPU trong Kaggle Settings.")
+
+torch.manual_seed(42)
+torch.cuda.empty_cache()
+
+model, tokenizer, processor, dtype, cfg, revisions = (
+    trainmod.load_model(
+        bundle_root=bundle_root,
+        run_state=run_state,
+        checkpoint_dir=old_ckpt,
+        local_rank=0,
+        device=device,
+    )
+)
+
+model.eval()
+print("Đã nạp baseline.")
+print("Vision backend:", cfg.get("vision_backend", "clip"))
+print("LLM:", cfg.get("llm_model_id", "Qwen/Qwen2.5-1.5B"))
+print("Prompt:", cfg.get("prompt"))
+
+# ============================================================
+# 5. TIỀN XỬ LÝ ẢNH GIỐNG DATASET HUẤN LUYỆN
+# ============================================================
+with Image.open(image_path) as im:
+    image = ImageOps.exif_transpose(im).convert("RGB")
+
+# Script training pad ảnh thành hình vuông bằng image_mean.
+side = max(image.size)
+pad_color = tuple(
+    round(x * 255) for x in processor.image_mean
+)
+padded = Image.new("RGB", (side, side), pad_color)
+padded.paste(
+    image,
+    ((side - image.width) // 2, (side - image.height) // 2)
+)
+
+pixels = processor(
+    images=padded,
+    return_tensors="pt"
+)["pixel_values"].to(device)
+
+# ============================================================
+# 6. SINH VÀ HIỂN THỊ TOÀN BỘ CAPTION
+# ============================================================
+from IPython.display import display, Markdown
+import textwrap
+
+MAX_NEW_TOKENS = 256
+
+@torch.inference_mode()
+def caption_one(model, pixels, max_new_tokens=MAX_NEW_TOKENS):
+    model.eval()
+
+    # ImageCaptioner.generate() không nhận do_sample
+    output_ids = model.generate(
+        pixels,
+        max_new_tokens=max_new_tokens,
+    )
+
+    token_ids = output_ids[0].detach().cpu()
+    caption = tokenizer.decode(
+        token_ids,
+        skip_special_tokens=True,
+    ).strip()
+
+    # Kiểm tra có chạm giới hạn sinh hay không
+    reached_limit = len(token_ids) >= max_new_tokens
+
+    return {
+        "caption": caption,
+        "token_count": len(token_ids),
+        "reached_limit": reached_limit,
+    }
+
+
+def show_caption(title, result):
+    print("\n" + "=" * 75)
+    print(title)
+    print("=" * 75)
+    print("Số token đầu ra:", result["token_count"])
+    print(
+        "Có thể chạm giới hạn token:",
+        result["reached_limit"],
+    )
+
+    print("\n" + textwrap.fill(
+        result["caption"],
+        width=100,
+        break_long_words=False,
+        break_on_hyphens=False,
+    ))
+
+    display(Markdown(
+        f"### {title}\n\n{result['caption']}"
+    ))
+
+def show_caption(title, result):
+    print("\n" + "=" * 75)
+    print(title)
+    print("=" * 75)
+    print(f"Số token đầu ra: {result['token_count']}")
+    print(
+        "Trạng thái:",
+        "Có thể đã chạm giới hạn token."
+        if result["reached_limit"]
+        else "Đã dừng trước giới hạn token."
+    )
+
+    # In đầy đủ nội dung, tự xuống dòng để dễ đọc.
+    print("\n" + textwrap.fill(
+        result["caption"],
+        width=100,
+        break_long_words=False,
+        break_on_hyphens=False,
+    ))
+
+    # Hiển thị dạng Markdown trong notebook.
+    display(Markdown(
+        f"### {title}\n\n{result['caption']}"
+    ))
+
+
+# Sinh caption Baseline
+baseline_result = caption_one(model, pixels)
+baseline_caption = baseline_result["caption"]
+
+show_caption(
+    "BASELINE / CHECKPOINT GỐC",
+    baseline_result,
+)
+
+
+# ============================================================
+# 7. NẠP TRỌNG SỐ FINE-TUNE BƯỚC 400
+# ============================================================
+trainmod.load_weights_from_finetune(model, NEW_CKPT)
+model.eval()
+
+new_result = caption_one(model, pixels)
+new_caption = new_result["caption"]
+
+show_caption(
+    "CHECKPOINT STEP 3708",
+    new_result,
+)
+
+# ============================================================
+# 8. HIỂN THỊ ẢNH VÀ SO SÁNH
+# ============================================================
+plt.figure(figsize=(9, 6))
+plt.imshow(image)
+plt.axis("off")
+plt.title(image_path.name)
+plt.show()
+
+print("\n" + "=" * 60)
+print("SO SÁNH CAPTION")
+print("=" * 60)
+print("\n[MODEL CŨ]")
+print(baseline_caption or "(Caption rỗng)")
+
+print("\n[MODEL MỚI — STEP 400]")
+print(new_caption or "(Caption rỗng)")
+
+# Lưu kết quả để đối chiếu về sau.
+report_path = Path("/kaggle/working/compare_step400.json")
+report = {
+    "image": str(image_path),
+    "baseline_checkpoint": str(old_ckpt),
+    "finetuned_checkpoint": str(NEW_CKPT),
+    "baseline_caption": baseline_caption,
+    "step400_caption": new_caption,
+}
+report_path.write_text(
+    json.dumps(report, ensure_ascii=False, indent=2),
+    encoding="utf-8"
+)
+print("\nĐã lưu kết quả:", report_path)
+
+
+from pathlib import Path
+import json
+import importlib.util
+import torch
+from PIL import Image, ImageOps
+import matplotlib.pyplot as plt
+from IPython.display import display, Markdown
+import textwrap
+
+# ============================================================
+# 1. ĐƯỜNG DẪN
+# ============================================================
+SCRIPT_PATH = Path(
+    "/kaggle/input/datasets/dochau15/train-captioner-2gpu/"
+    "train_captioner_2gpu.py"
+)
+
+BUNDLE_PATH = Path(
+    "/kaggle/input/datasets/oanhunh/vi-caption-v5-full-checkpoint/"
+    "vi_caption_v5_full_main_proposed_resume.ckpt"
+)
+
+# Ảnh mới cần kiểm thử
+IMAGE_PATH = Path(
+    "/kaggle/input/datasets/oanhunh/test-model/z6042456077216_95c250e43f6a92aa10c7c5150bea1086.jpg"
+)
+
+# Hai checkpoint fine-tune cần so sánh
+CHECKPOINTS = {
+    "STEP 19700": Path(
+        "/kaggle/input/datasets/dochau15/vi-caption-full-train-backup/"
+        "checkpoint_step19700/"
+        "step-000019700-epoch-001-batch-021056"
+    ),
+    "STEP 21144": Path(
+        "/kaggle/input/datasets/dochau15/vi-caption-full-train-backup/"
+        "checkpoint_step21144/"
+        "step-000021144-epoch-002-batch-000000"
+    ),
+}
+
+MAX_NEW_TOKENS = 256
+
+# ============================================================
+# 2. KIỂM TRA FILE ĐẦU VÀO
+# ============================================================
+assert SCRIPT_PATH.is_file(), (
+    f"Không thấy script training: {SCRIPT_PATH}"
+)
+
+assert BUNDLE_PATH.is_file(), (
+    f"Không thấy bundle gốc: {BUNDLE_PATH}"
+)
+
+assert IMAGE_PATH.is_file(), (
+    f"Không tìm thấy ảnh kiểm thử: {IMAGE_PATH}"
+)
+
+for name, ckpt in CHECKPOINTS.items():
+    assert ckpt.is_dir(), (
+        f"Không tìm thấy thư mục checkpoint {name}: {ckpt}"
+    )
+
+    for filename in [
+        "projector.pt",
+        "adapter_model.safetensors",
+        "adapter_config.json",
+    ]:
+        assert (ckpt / filename).is_file(), (
+            f"{name} thiếu file {filename}"
+        )
+
+print("Đã kiểm tra các đường dẫn đầu vào.")
+print("Ảnh kiểm thử:", IMAGE_PATH)
+
+for name, ckpt in CHECKPOINTS.items():
+    print(f"{name}: {ckpt}")
+
+# ============================================================
+# 3. NẠP MODULE TRAINING VÀ BUNDLE GỐC
+# ============================================================
+spec = importlib.util.spec_from_file_location(
+    "caption_train_module",
+    str(SCRIPT_PATH),
+)
+
+if spec is None or spec.loader is None:
+    raise RuntimeError(
+        f"Không thể nạp module training: {SCRIPT_PATH}"
+    )
+
+trainmod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(trainmod)
+
+# Thư mục giải nén bundle
+cache_dir = Path(
+    "/kaggle/working/checkpoint_bundle_extracted"
+)
+
+# Chỉ giải nén khi chưa có run_state.json
+if (
+    not cache_dir.exists()
+    or not list(cache_dir.rglob("run_state.json"))
+):
+    trainmod.safe_extract_bundle(
+        BUNDLE_PATH,
+        cache_dir,
+    )
+
+bundle_root = trainmod.find_bundle_root(cache_dir)
+
+run_state_path = bundle_root / "run_state.json"
+
+if not run_state_path.is_file():
+    raise FileNotFoundError(
+        f"Không tìm thấy run_state.json: {run_state_path}"
+    )
+
+run_state = json.loads(
+    run_state_path.read_text(encoding="utf-8")
+)
+
+old_ckpt = trainmod.best_checkpoint_dir(
+    bundle_root,
+    run_state,
+)
+
+print("\n" + "=" * 80)
+print("THÔNG TIN BUNDLE")
+print("=" * 80)
+print("Bundle root:", bundle_root)
+print("Baseline checkpoint:", old_ckpt)
+
+# ============================================================
+# 4. KIỂM TRA GPU VÀ NẠP BASELINE
+# ============================================================
+device = torch.device(
+    "cuda" if torch.cuda.is_available() else "cpu"
+)
+
+if device.type != "cuda":
+    raise RuntimeError(
+        "Không phát hiện GPU. Hãy bật GPU trong Kaggle Settings."
+    )
+
+torch.manual_seed(42)
+torch.cuda.empty_cache()
+
+print("\nThiết bị:", torch.cuda.get_device_name(0))
+
+model, tokenizer, processor, dtype, cfg, revisions = (
+    trainmod.load_model(
+        bundle_root=bundle_root,
+        run_state=run_state,
+        checkpoint_dir=old_ckpt,
+        local_rank=0,
+        device=device,
+    )
+)
+
+model.eval()
+
+print("\nĐã nạp baseline.")
+print("Vision backend:", cfg.get("vision_backend", "clip"))
+print("LLM:", cfg.get("llm_model_id", "Qwen/Qwen2.5-1.5B"))
+print("Prompt:", cfg.get("prompt"))
+
+# ============================================================
+# 5. ĐỌC VÀ TIỀN XỬ LÝ ẢNH
+# ============================================================
+with Image.open(IMAGE_PATH) as im:
+    image = ImageOps.exif_transpose(im).convert("RGB")
+
+print("\nKích thước ảnh gốc:", image.size)
+
+# Pad ảnh thành hình vuông bằng image_mean,
+# tương tự cách tiền xử lý trong script training.
+side = max(image.size)
+
+pad_color = tuple(
+    round(x * 255)
+    for x in processor.image_mean
+)
+
+padded = Image.new(
+    "RGB",
+    (side, side),
+    pad_color,
+)
+
+padded.paste(
+    image,
+    (
+        (side - image.width) // 2,
+        (side - image.height) // 2,
+    ),
+)
+
+pixels = processor(
+    images=padded,
+    return_tensors="pt",
+)["pixel_values"].to(device)
+
+print("Kích thước tensor ảnh:", tuple(pixels.shape))
+
+# ============================================================
+# 6. HÀM SINH CAPTION
+# ============================================================
+@torch.inference_mode()
+def caption_one(
+    model,
+    pixels,
+    max_new_tokens=MAX_NEW_TOKENS,
+):
+    model.eval()
+
+    output_ids = model.generate(
+        pixels,
+        max_new_tokens=max_new_tokens,
+    )
+
+    token_ids = output_ids[0].detach().cpu()
+
+    caption = tokenizer.decode(
+        token_ids,
+        skip_special_tokens=True,
+    ).strip()
+
+    return {
+        "caption": caption,
+        "token_count": len(token_ids),
+        "reached_limit": len(token_ids) >= max_new_tokens,
+    }
+
+
+# ============================================================
+# 7. HÀM HIỂN THỊ CAPTION
+# ============================================================
+def show_caption(title, result):
+    print("\n" + "=" * 80)
+    print(title)
+    print("=" * 80)
+
+    print("Số token đầu ra:", result["token_count"])
+
+    print(
+        "Có thể chạm giới hạn token:",
+        result["reached_limit"],
+    )
+
+    caption = result["caption"] or "(Caption rỗng)"
+
+    print("\n" + textwrap.fill(
+        caption,
+        width=100,
+        break_long_words=False,
+        break_on_hyphens=False,
+    ))
+
+    display(Markdown(
+        f"### {title}\n\n{caption}"
+    ))
+
+
+# ============================================================
+# 8. KIỂM THỬ BASELINE
+# ============================================================
+results = {}
+
+print("\n" + "#" * 80)
+print("ĐANG KIỂM THỬ BASELINE")
+print("#" * 80)
+
+baseline_result = caption_one(
+    model,
+    pixels,
+)
+
+results["BASELINE"] = {
+    **baseline_result,
+    "checkpoint": str(old_ckpt),
+}
+
+show_caption(
+    "BASELINE — CHECKPOINT GỐC",
+    baseline_result,
+)
+
+# ============================================================
+# 9. KIỂM THỬ HAI CHECKPOINT FINE-TUNE
+# ============================================================
+for name, checkpoint_dir in CHECKPOINTS.items():
+
+    print("\n" + "#" * 80)
+    print("ĐANG KIỂM THỬ:", name)
+    print("#" * 80)
+    print("Checkpoint:", checkpoint_dir)
+
+    # Nạp trọng số fine-tune
+    trainmod.load_weights_from_finetune(
+        model,
+        checkpoint_dir,
+    )
+
+    model.eval()
+
+    result = caption_one(
+        model,
+        pixels,
+    )
+
+    results[name] = {
+        **result,
+        "checkpoint": str(checkpoint_dir),
+    }
+
+    show_caption(
+        f"FINE-TUNE — {name}",
+        result,
+    )
+
+# ============================================================
+# 10. HIỂN THỊ ẢNH KIỂM THỬ
+# ============================================================
+plt.figure(figsize=(10, 7))
+plt.imshow(image)
+plt.axis("off")
+plt.title(f"Ảnh kiểm thử: {IMAGE_PATH.name}")
+plt.tight_layout()
+plt.show()
+
+# ============================================================
+# 11. SO SÁNH BA CAPTION
+# ============================================================
+print("\n" + "=" * 80)
+print("SO SÁNH KẾT QUẢ CAPTION")
+print("=" * 80)
+
+for name, result in results.items():
+    print("\n" + "-" * 80)
+    print(name)
+    print("-" * 80)
+    print("Checkpoint:", result["checkpoint"])
+    print("Số token:", result["token_count"])
+    print(result["caption"] or "(Caption rỗng)")
+
+# ============================================================
+# 12. LƯU KẾT QUẢ RA JSON
+# ============================================================
+report_path = Path(
+    "/kaggle/working/compare_step19700_step21144.json"
+)
+
+report = {
+    "image": str(IMAGE_PATH),
+    "baseline_checkpoint": str(old_ckpt),
+    "results": results,
+}
+
+report_path.write_text(
+    json.dumps(
+        report,
+        ensure_ascii=False,
+        indent=2,
+    ),
+    encoding="utf-8",
+)
+
+print("\n" + "=" * 80)
+print("HOÀN TẤT")
+print("=" * 80)
+print("Đã lưu kết quả tại:", report_path)

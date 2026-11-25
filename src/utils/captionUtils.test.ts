@@ -1,16 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  DEFAULT_CUSTOM_ENDPOINT,
   buildApiSnippet,
   computeMovingAverage,
   deriveCustomHealthUrl,
+  extractEndpointHostLabel,
   filterHistoryItems,
   finalizeVietnameseCaption,
   formatDuration,
   formatFileSize,
   isGradioSpaceUrl,
+  parseApiJsonResponse,
   parseCaptionResponse,
   parseGradioSseOutput,
+  resolveCustomEndpoint,
+  resolveTabFromSearch,
   stripDataUrlPrefix,
   validateCustomEndpointUrl,
   validateImageFile,
@@ -205,6 +210,62 @@ test('isGradioSpaceUrl and parseGradioSseOutput handle ZeroGPU Space streams cle
     ok: false,
     error: 'Checkpoint missing',
   });
+
+  const droppedHeartbeatStream = ['event: heartbeat', 'data: null', ''].join('\n');
+  const droppedResult = parseGradioSseOutput(droppedHeartbeatStream);
+  assert.equal(droppedResult.ok, false);
+  assert.equal(!droppedResult.ok && droppedResult.isConnectionDrop, true);
+  assert.ok(!droppedResult.ok && droppedResult.error.includes('bị ngắt giữa chừng'));
+
+  const emptyCompleteStream = ['event: complete', 'data: [""]', ''].join('\n');
+  const emptyComplete = parseGradioSseOutput(emptyCompleteStream);
+  assert.equal(emptyComplete.ok, false);
+});
+
+test('resolveCustomEndpoint, resolveTabFromSearch, extractEndpointHostLabel, and parseApiJsonResponse guard state', () => {
+  assert.equal(resolveCustomEndpoint(null), DEFAULT_CUSTOM_ENDPOINT);
+  assert.equal(resolveCustomEndpoint(''), DEFAULT_CUSTOM_ENDPOINT);
+  assert.equal(resolveCustomEndpoint('not-a-url'), DEFAULT_CUSTOM_ENDPOINT);
+  assert.equal(
+    resolveCustomEndpoint(' https://demo-space.hf.space '),
+    'https://demo-space.hf.space'
+  );
+
+  assert.equal(resolveTabFromSearch(''), 'studio');
+  assert.equal(resolveTabFromSearch('?view=history'), 'history');
+  assert.equal(resolveTabFromSearch('?view=api'), 'api');
+  assert.equal(resolveTabFromSearch('?view=architecture'), 'architecture');
+  assert.equal(resolveTabFromSearch('?view=unknown'), 'studio');
+
+  assert.equal(
+    extractEndpointHostLabel('https://htd2606-vietcaption-api.hf.space/predict'),
+    'htd2606-vietcaption-api.hf.space'
+  );
+
+  // HTTP 200 with HTML or empty body (proxy reconnect) must NOT look like empty caption
+  const htmlProxy = parseApiJsonResponse(200, 'text/html; charset=utf-8', '<html>Reloading</html>');
+  assert.equal(htmlProxy.ok, false);
+  assert.equal(!htmlProxy.ok && htmlProxy.retryable, true);
+  assert.ok(!htmlProxy.ok && htmlProxy.error.includes('không phải JSON'));
+
+  const emptyBody200 = parseApiJsonResponse(200, 'application/json', '');
+  assert.equal(emptyBody200.ok, false);
+  assert.equal(!emptyBody200.ok && emptyBody200.retryable, true);
+
+  // HTTP 503 with server error message is retryable
+  const gw503 = parseApiJsonResponse(503, 'application/json', '{"error":"Gateway timeout"}');
+  assert.equal(gw503.ok, false);
+  assert.equal(!gw503.ok && gw503.retryable, true);
+  assert.equal(!gw503.ok && gw503.error, 'Gateway timeout');
+
+  // HTTP 400 validation error is not retryable
+  const bad400 = parseApiJsonResponse(400, 'application/json', '{"error":"URL không hợp lệ"}');
+  assert.equal(bad400.ok, false);
+  assert.equal(!bad400.ok && bad400.retryable, false);
+
+  // Valid HTTP 200 JSON succeeds
+  const valid200 = parseApiJsonResponse(200, 'application/json', '{"caption":"Ảnh đẹp."}');
+  assert.deepEqual(valid200, { ok: true, data: { caption: 'Ảnh đẹp.' } });
 });
 
 test('finalizeVietnameseCaption trims truncated trailing fragments to the last complete sentence', () => {
@@ -230,6 +291,36 @@ test('finalizeVietnameseCaption trims truncated trailing fragments to the last c
     finalizeVietnameseCaption(singleNoPeriod),
     'Hai người nông dân đi trên ruộng bậc thang Sa Pa.'
   );
+});
+
+test('HF Spaces app.py and FastAPI inference_api.py enforce Kaggle parity and equal GPU/CPU max length', async () => {
+  const { HF_SPACES_APP_PY, HF_SPACES_REQUIREMENTS, FASTAPI_INFERENCE_SCRIPT } = await import(
+    '../data/inferenceTemplate'
+  );
+
+  // ZeroGPU uses fp16 base + unmerged fp32 LoRA + fp32 norm/projector + sdpa + autocast fp16
+  assert.ok(HF_SPACES_APP_PY.includes('torch.float16'));
+  assert.ok(HF_SPACES_APP_PY.includes('attn_implementation="sdpa"'));
+  assert.ok(HF_SPACES_APP_PY.includes('_load_verified_lora(base_lm, merge_to_dtype=None)'));
+  assert.ok(HF_SPACES_APP_PY.includes('torch.autocast("cuda", dtype=torch.float16)'));
+  assert.ok(HF_SPACES_APP_PY.includes('"[SHA256]'));
+
+  // CPU fallback shares identical MAX_TOKENS_BY_STYLE (no reduced MAX_TOKENS_BY_STYLE_CPU cap)
+  assert.ok(HF_SPACES_APP_PY.includes('"detailed": 256'));
+  assert.equal(HF_SPACES_APP_PY.includes('MAX_TOKENS_BY_STYLE_CPU'), false);
+  assert.ok(HF_SPACES_APP_PY.includes('merge_to_dtype=torch.bfloat16'));
+
+  // Only trims trailing sentence when hitting max_new_tokens ceiling
+  assert.ok(HF_SPACES_APP_PY.includes('if len(token_ids) >= max_new_tokens:'));
+
+  // Requirements stay compatible with Gradio 6.x on HF Spaces
+  assert.ok(HF_SPACES_REQUIREMENTS.includes('transformers>=5.0.0'));
+
+  // FastAPI keeps identical TRAIN_PROMPT across all 3 styles and matches Kaggle QLoRA setup
+  assert.ok(FASTAPI_INFERENCE_SCRIPT.includes('prepare_model_for_kbit_training'));
+  assert.ok(FASTAPI_INFERENCE_SCRIPT.includes('"detailed": TRAIN_PROMPT'));
+  assert.ok(FASTAPI_INFERENCE_SCRIPT.includes('"concise": TRAIN_PROMPT'));
+  assert.ok(FASTAPI_INFERENCE_SCRIPT.includes('"detailed": 256'));
 });
 
 

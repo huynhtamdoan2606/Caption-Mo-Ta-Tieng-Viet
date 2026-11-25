@@ -17,7 +17,6 @@ import {
 import type {
   CaptionResult,
   CaptionStyle,
-  InferenceEngine,
   SampleImage,
   SelectedImage,
 } from '../types/caption';
@@ -25,14 +24,15 @@ import { SAMPLE_IMAGES } from '../data/samples';
 import {
   STYLE_LABELS,
   copyTextToClipboard,
+  extractEndpointHostLabel,
   formatDuration,
   formatFileSize,
+  validateCustomEndpointUrl,
 } from '../utils/captionUtils';
 
 interface CaptionStudioProps {
   selectedImage: SelectedImage | null;
   style: CaptionStyle;
-  engine: InferenceEngine;
   customEndpoint: string;
   isGenerating: boolean;
   result: CaptionResult | null;
@@ -41,11 +41,9 @@ interface CaptionStudioProps {
   onSelectSample: (sample: SampleImage) => void;
   onClearImage: () => void;
   onChangeStyle: (style: CaptionStyle) => void;
-  onChangeEngine: (engine: InferenceEngine) => void;
   onChangeCustomEndpoint: (url: string) => void;
   onGenerate: () => void;
   onOpenLightbox: () => void;
-  onOpenApiDocs: () => void;
   fileInputRef: React.RefObject<HTMLInputElement | null>;
 }
 
@@ -54,7 +52,6 @@ const STYLES: CaptionStyle[] = ['natural', 'detailed', 'concise'];
 export function CaptionStudio({
   selectedImage,
   style,
-  engine,
   customEndpoint,
   isGenerating,
   result,
@@ -63,11 +60,9 @@ export function CaptionStudio({
   onSelectSample,
   onClearImage,
   onChangeStyle,
-  onChangeEngine,
   onChangeCustomEndpoint,
   onGenerate,
   onOpenLightbox,
-  onOpenApiDocs,
   fileInputRef,
 }: CaptionStudioProps) {
   const [isDragging, setIsDragging] = useState(false);
@@ -82,12 +77,14 @@ export function CaptionStudio({
   const [brokenThumbs, setBrokenThumbs] = useState<Record<string, boolean>>({});
   const [mainImageBroken, setMainImageBroken] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
+  const checkRequestIdRef = useRef(0);
 
   useEffect(() => {
     setEndpointStatus(null);
-  }, [customEndpoint, engine]);
+  }, [customEndpoint]);
 
   const handleCheckCustomEndpoint = async () => {
+    const reqId = ++checkRequestIdRef.current;
     setIsCheckingEndpoint(true);
     setEndpointStatus(null);
     try {
@@ -96,6 +93,7 @@ export function CaptionStudio({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ customEndpoint }),
       });
+      if (reqId !== checkRequestIdRef.current) return;
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.ok) {
         setEndpointStatus({
@@ -128,14 +126,30 @@ export function CaptionStudio({
         });
       }
     } catch {
+      if (reqId !== checkRequestIdRef.current) return;
       setEndpointStatus({
         kind: 'error',
         message: 'Không thể gửi yêu cầu kiểm tra kết nối lúc này.',
       });
     } finally {
-      setIsCheckingEndpoint(false);
+      if (reqId === checkRequestIdRef.current) {
+        setIsCheckingEndpoint(false);
+      }
     }
   };
+
+  useEffect(() => {
+    if (
+      showEnginePanel &&
+      !endpointStatus &&
+      !isCheckingEndpoint &&
+      validateCustomEndpointUrl(customEndpoint).valid
+    ) {
+      void handleCheckCustomEndpoint();
+    }
+    // Only auto-check when the user opens the panel for an already-configured checkpoint endpoint
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showEnginePanel]);
 
   useEffect(() => {
     setMainImageBroken(false);
@@ -246,7 +260,7 @@ export function CaptionStudio({
           Sinh mô tả ảnh tiếng Việt tự nhiên từ khung hình
         </h1>
         <p className="text-sm sm:text-[15px] text-neutral-600 leading-relaxed max-w-2xl">
-          Tải ảnh từ thiết bị hoặc chọn ảnh mẫu để phân tích chủ thể, hành động và bối cảnh thành câu mô tả tiếng Việt mạch lạc. Hỗ trợ tích hợp REST API và kết nối trực tiếp checkpoint CLIP + Qwen2.5-1.5B.
+          Tải ảnh từ thiết bị hoặc chọn ảnh mẫu để phân tích chủ thể, hành động và bối cảnh thành câu mô tả tiếng Việt mạch lạc bằng mô hình học sâu đa phương thức CLIP + Qwen2.5-1.5B.
         </p>
       </section>
 
@@ -628,7 +642,7 @@ export function CaptionStudio({
               </div>
             </div>
 
-            {/* Collapsible Inference Engine Selector */}
+            {/* Collapsible Checkpoint API Endpoint Panel */}
             <div className="pt-4 border-t border-neutral-100">
               <button
                 type="button"
@@ -636,12 +650,12 @@ export function CaptionStudio({
                 onClick={() => setShowEnginePanel((prev) => !prev)}
                 className="w-full flex items-center justify-between text-xs font-medium text-neutral-600 hover:text-[#111318] py-1 cursor-pointer"
               >
-                <span>
+                <span className="truncate pr-2 text-left">
                   Nguồn suy luận:{' '}
                   <strong className="font-semibold text-[#111318]">
-                    {engine === 'cloud'
-                      ? 'Cloud Vision AI (Mặc định)'
-                      : 'Custom Checkpoint API (CLIP + Qwen2.5)'}
+                    {extractEndpointHostLabel(customEndpoint)
+                      ? `Checkpoint API (${extractEndpointHostLabel(customEndpoint)})`
+                      : 'Checkpoint API (CLIP + Qwen2.5)'}
                   </strong>
                 </span>
                 {showEnginePanel ? (
@@ -652,98 +666,50 @@ export function CaptionStudio({
               </button>
 
               {showEnginePanel ? (
-                <div className="mt-3 space-y-3 pt-3 border-t border-neutral-100">
-                  <div
-                    role="group"
-                    aria-label="Chọn nguồn suy luận mô hình"
-                    className="grid grid-cols-2 gap-1 p-1 bg-neutral-100 rounded-lg"
+                <div className="mt-3 space-y-2.5 pt-3 border-t border-neutral-100">
+                  <label
+                    htmlFor="custom-endpoint-input"
+                    className="block text-xs font-medium text-neutral-700"
                   >
+                    URL Checkpoint API (Hugging Face Space hoặc FastAPI)
+                  </label>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      id="custom-endpoint-input"
+                      type="url"
+                      value={customEndpoint}
+                      onChange={(e) => onChangeCustomEndpoint(e.target.value)}
+                      placeholder="https://htd2606-vietcaption-api.hf.space"
+                      className="flex-1 min-w-0 px-3 py-2 text-xs font-mono bg-[#FAFAFA] border border-neutral-300 rounded-lg text-[#111318] placeholder:text-neutral-400"
+                    />
                     <button
                       type="button"
-                      onClick={() => onChangeEngine('cloud')}
-                      aria-pressed={engine === 'cloud'}
-                      className={`py-1.5 px-2.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
-                        engine === 'cloud'
-                          ? 'bg-white text-[#111318] shadow-xs'
-                          : 'text-neutral-600 hover:text-[#111318]'
-                      }`}
+                      onClick={handleCheckCustomEndpoint}
+                      disabled={isCheckingEndpoint}
+                      className="px-3 py-2 text-xs font-medium text-[#111318] bg-white border border-neutral-300 hover:bg-neutral-50 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                     >
-                      Cloud Vision AI
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onChangeEngine('custom')}
-                      aria-pressed={engine === 'custom'}
-                      className={`py-1.5 px-2.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
-                        engine === 'custom'
-                          ? 'bg-white text-[#111318] shadow-xs'
-                          : 'text-neutral-600 hover:text-[#111318]'
-                      }`}
-                    >
-                      Checkpoint API riêng
+                      {isCheckingEndpoint ? 'Đang kiểm tra...' : 'Kiểm tra kết nối'}
                     </button>
                   </div>
 
-                  {engine === 'custom' ? (
-                    <div className="space-y-2.5">
-                      <label
-                        htmlFor="custom-endpoint-input"
-                        className="block text-xs font-medium text-neutral-700"
-                      >
-                        URL Hugging Face ZeroGPU Space hoặc FastAPI
-                      </label>
-                      <div className="flex flex-col sm:flex-row gap-2">
-                        <input
-                          id="custom-endpoint-input"
-                          type="url"
-                          value={customEndpoint}
-                          onChange={(e) => onChangeCustomEndpoint(e.target.value)}
-                          placeholder="https://ten-ban-vietcaption-api.hf.space"
-                          className="flex-1 min-w-0 px-3 py-2 text-xs font-mono bg-[#FAFAFA] border border-neutral-300 rounded-lg text-[#111318] placeholder:text-neutral-400"
-                        />
-                        <button
-                          type="button"
-                          onClick={handleCheckCustomEndpoint}
-                          disabled={isCheckingEndpoint}
-                          className="px-3 py-2 text-xs font-medium text-[#111318] bg-white border border-neutral-300 hover:bg-neutral-50 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                        >
-                          {isCheckingEndpoint ? 'Đang kiểm tra...' : 'Kiểm tra kết nối'}
-                        </button>
-                      </div>
-
-                      {endpointStatus ? (
-                        <p
-                          role="status"
-                          className={`text-xs leading-relaxed ${
-                            endpointStatus.kind === 'ready'
-                              ? 'text-emerald-700'
-                              : endpointStatus.kind === 'loading'
-                                ? 'text-amber-700'
-                                : 'text-red-700'
-                          }`}
-                        >
-                          {endpointStatus.message}
-                        </p>
-                      ) : null}
-
-                      <p className="text-[11px] text-neutral-500 leading-relaxed">
-                        Hỗ trợ tự động cả Hugging Face ZeroGPU Space (<span className="font-mono">.hf.space</span>) và FastAPI (<span className="font-mono">/predict</span>) chạy{' '}
-                        <span className="font-mono">projector.pt</span> +{' '}
-                        <span className="font-mono">adapter_model.safetensors</span>.{' '}
-                        <button
-                          type="button"
-                          onClick={onOpenApiDocs}
-                          className="text-[#1D4ED8] hover:underline font-medium cursor-pointer"
-                        >
-                          Lấy trọn bộ tệp Hugging Face Spaces
-                        </button>
-                      </p>
-                    </div>
-                  ) : (
-                    <p className="text-[11px] text-neutral-500 leading-relaxed">
-                      Suy luận trực tiếp trên máy chủ web với phản hồi tiếng Việt có cấu trúc (chủ thể, hành động, bối cảnh, từ khóa) mà không cần bật GPU rời.
+                  {endpointStatus ? (
+                    <p
+                      role="status"
+                      className={`text-xs leading-relaxed ${
+                        endpointStatus.kind === 'ready'
+                          ? 'text-emerald-700'
+                          : endpointStatus.kind === 'loading'
+                            ? 'text-amber-700'
+                            : 'text-red-700'
+                      }`}
+                    >
+                      {endpointStatus.message}
                     </p>
-                  )}
+                  ) : null}
+
+                  <p className="text-[11px] text-neutral-500 leading-relaxed">
+                    Kết nối trực tiếp tới mô hình CLIP ViT-L/14-336 + MLP Projector + Qwen2.5-1.5B LoRA đã huấn luyện.
+                  </p>
                 </div>
               ) : null}
             </div>

@@ -24,19 +24,20 @@ const DEPLOY_FILES: Record<
 > = {
   'app.py': {
     label: 'app.py',
-    subtitle: 'Chuẩn Gradio + ZeroGPU miễn phí trên Hugging Face Spaces (@spaces.GPU · suy luận ~1–2 giây/ảnh)',
+    subtitle:
+      'ZeroGPU fp16 + LoRA/Norm/Projector fp32 (không gộp, sát Kaggle), CPU dự phòng bf16 gộp LoRA giữ nguyên độ dài tối đa 256 token & tự kiểm chứng SHA-256',
     downloadUrl: '/api/hf-template/app.py',
     content: HF_SPACES_APP_PY,
   },
   'requirements.txt': {
     label: 'requirements.txt',
-    subtitle: 'Gọn nhẹ tương thích Gradio 6 & ZeroGPU (Transformers 5+, PEFT, Accelerate, Safetensors)',
+    subtitle: 'Tương thích Gradio 6.32 & ZeroGPU (Transformers 5+, PEFT, Accelerate, Safetensors — tránh xung đột huggingface-hub)',
     downloadUrl: '/api/hf-template/requirements.txt',
     content: HF_SPACES_REQUIREMENTS,
   },
   'inference_api.py': {
     label: 'inference_api.py (GPU)',
-    subtitle: 'Bản FastAPI 4-bit QLoRA chạy GPU riêng (Kaggle / Colab / NVIDIA CUDA)',
+    subtitle: 'Bản FastAPI QLoRA 4-bit NF4 khớp 100% Kaggle (giữ nguyên prompt gốc, max 256 token, trả SHA-256 ở /health)',
     downloadUrl: '/api/inference-template',
     content: FASTAPI_INFERENCE_SCRIPT,
   },
@@ -69,9 +70,9 @@ const HF_STEPS = [
   },
   {
     num: '04',
-    title: 'Dán URL Space vào ViệtCaption',
+    title: 'Dán URL Space vào ViMM-Cap',
     detail:
-      'Đợi Space báo Running (2–3 phút). Dán https://<user>-<ten-space>.hf.space vào mục Checkpoint API riêng và bấm Kiểm tra kết nối.',
+      'Đợi Space báo Running (2–3 phút). Dán https://<user>-<ten-space>.hf.space vào mục Checkpoint API và bấm Kiểm tra kết nối.',
   },
 ];
 
@@ -178,7 +179,7 @@ export function ApiDocsView() {
               Bộ tệp triển khai Hugging Face Spaces (Gradio SDK · ZeroGPU Free)
             </h2>
             <p className="text-sm text-neutral-600 leading-relaxed">
-              Chỉ cần tải lên 2 tệp <span className="font-mono text-xs">app.py</span> và <span className="font-mono text-xs">requirements.txt</span> cùng thư mục <span className="font-mono text-xs">checkpoint/</span>. Tệp <span className="font-mono text-xs">app.py</span> chạy chuẩn <span className="font-mono text-xs">@spaces.GPU</span> trên ZeroGPU miễn phí và tự kết nối qua Gradio API với website ViệtCaption.
+              Chỉ cần tải lên 2 tệp <span className="font-mono text-xs">app.py</span> và <span className="font-mono text-xs">requirements.txt</span> cùng thư mục <span className="font-mono text-xs">checkpoint/</span>. Tệp <span className="font-mono text-xs">app.py</span> chạy chuẩn <span className="font-mono text-xs">@spaces.GPU</span> trên ZeroGPU miễn phí và tự kết nối qua Gradio API với website ViMM-Cap.
             </p>
           </div>
 

@@ -1,4 +1,12 @@
-import type { CaptionResult, CaptionStyle, HistoryItem, TrainingPoint } from '../types/caption';
+import type {
+  ActiveTab,
+  CaptionResult,
+  CaptionStyle,
+  HistoryItem,
+  TrainingPoint,
+} from '../types/caption';
+
+export const DEFAULT_CUSTOM_ENDPOINT = 'https://htd2606-vietcaption-api.hf.space';
 
 export const ALLOWED_IMAGE_MIME_TYPES = new Set([
   'image/jpeg',
@@ -91,6 +99,100 @@ export function validateCustomEndpointUrl(rawUrl: string): {
         'Địa chỉ URL không hợp lệ. Vui lòng kiểm tra lại (ví dụ: https://ten-ban-vietcaption.hf.space/predict).',
     };
   }
+}
+
+export function resolveCustomEndpoint(storedEndpoint: string | null): string {
+  const trimmed = (storedEndpoint || '').trim();
+  if (trimmed && validateCustomEndpointUrl(trimmed).valid) {
+    return trimmed;
+  }
+  return DEFAULT_CUSTOM_ENDPOINT;
+}
+
+export function resolveTabFromSearch(search: string): ActiveTab {
+  try {
+    const params = new URLSearchParams(search);
+    const view = (params.get('view') || '').trim().toLowerCase();
+    if (view === 'api') return 'api';
+    if (view === 'architecture') return 'architecture';
+    if (view === 'history') return 'history';
+  } catch {
+    // Fallback to studio
+  }
+  return 'studio';
+}
+
+export function extractEndpointHostLabel(rawUrl: string): string {
+  try {
+    return new URL(rawUrl.trim()).hostname;
+  } catch {
+    return '';
+  }
+}
+
+export function parseApiJsonResponse(
+  status: number,
+  contentType: string | null,
+  rawText: string
+):
+  | { ok: true; data: unknown }
+  | { ok: false; error: string; retryable: boolean } {
+  const trimmed = rawText.trim();
+  const isRetryableStatus =
+    status === 408 || status === 502 || status === 503 || status === 504;
+
+  let parsed: unknown = null;
+  let hasValidJson = false;
+
+  if (trimmed) {
+    try {
+      parsed = JSON.parse(trimmed);
+      hasValidJson = true;
+    } catch {
+      hasValidJson = false;
+    }
+  }
+
+  if (status < 200 || status >= 300) {
+    if (hasValidJson && parsed && typeof parsed === 'object') {
+      const errMsg = (parsed as Record<string, unknown>).error;
+      if (typeof errMsg === 'string' && errMsg.trim()) {
+        return {
+          ok: false,
+          error: errMsg.trim(),
+          retryable: isRetryableStatus,
+        };
+      }
+    }
+    if (isRetryableStatus) {
+      return {
+        ok: false,
+        error: `Kết nối tới máy chủ tạm thời bị gián đoạn (HTTP ${status}). Vui lòng thử lại sau vài giây.`,
+        retryable: true,
+      };
+    }
+    return {
+      ok: false,
+      error: `Máy chủ trả về lỗi HTTP ${status}.`,
+      retryable: false,
+    };
+  }
+
+  const looksHtml =
+    (contentType || '').toLowerCase().includes('text/html') ||
+    trimmed.startsWith('<!DOCTYPE') ||
+    trimmed.startsWith('<html');
+
+  if (!hasValidJson || looksHtml) {
+    return {
+      ok: false,
+      error:
+        'Kết nối tới máy chủ web vừa bị ngắt tạm thời trong lúc chờ phản hồi (nhận dữ liệu không phải JSON). Vui lòng thử nhấn "Sinh mô tả ảnh" lại.',
+      retryable: true,
+    };
+  }
+
+  return { ok: true, data: parsed };
 }
 
 export function deriveCustomHealthUrl(rawUrl: string): string | null {
@@ -315,7 +417,9 @@ export function isGradioSpaceUrl(rawUrl: string): boolean {
 
 export function parseGradioSseOutput(
   rawText: string
-): { ok: true; caption: string } | { ok: false; error: string; isQuotaError?: boolean } {
+):
+  | { ok: true; caption: string }
+  | { ok: false; error: string; isQuotaError?: boolean; isConnectionDrop?: boolean } {
   const blocks = rawText
     .replace(/\r\n/g, '\n')
     .split('\n\n')
@@ -357,7 +461,7 @@ export function parseGradioSseOutput(
           ok: false,
           isQuotaError: true,
           error:
-            'Hugging Face ZeroGPU đã tạm chạm hạn mức GPU miễn phí theo khung giờ. Hãy cập nhật tệp app.py mới nhất (có chế độ dự phòng CPU không giới hạn lượt) lên Space, hoặc chuyển sang Cloud Vision AI để tiếp tục ngay.',
+            'Hugging Face ZeroGPU đã tạm chạm hạn mức GPU miễn phí theo khung giờ. Hãy đảm bảo Space đang dùng tệp app.py có chế độ CPU dự phòng hoặc thử lại sau ít phút.',
         };
       }
       return { ok: false, error: msg };
@@ -371,12 +475,27 @@ export function parseGradioSseOutput(
         if (typeof parsed === 'string' && parsed.trim()) {
           return { ok: true, caption: parsed.trim() };
         }
+        return {
+          ok: false,
+          error: 'Hugging Face Space hoàn tất nhưng trả về mô tả trống. Vui lòng thử lại.',
+        };
       } catch {
-        return { ok: true, caption: payload };
+        if (payload !== 'null') {
+          return { ok: true, caption: payload };
+        }
       }
     }
     if (eventName) lastEvent = eventName;
     if (payload) lastData = payload;
+  }
+
+  if (!rawText.trim() || lastEvent === 'heartbeat' || lastEvent === 'generating') {
+    return {
+      ok: false,
+      isConnectionDrop: true,
+      error:
+        'Kết nối tới Hugging Face Space bị ngắt giữa chừng khi mô hình đang sinh mô tả. Vui lòng thử lại sau vài giây.',
+    };
   }
 
   return {

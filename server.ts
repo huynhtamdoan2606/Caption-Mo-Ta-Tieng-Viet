@@ -4,7 +4,6 @@ import multer from 'multer';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { createServer as createViteServer } from 'vite';
 import {
   FASTAPI_INFERENCE_SCRIPT,
@@ -14,6 +13,7 @@ import {
 } from './src/data/inferenceTemplate';
 import {
   ALLOWED_IMAGE_MIME_TYPES,
+  DEFAULT_CUSTOM_ENDPOINT,
   MAX_IMAGE_SIZE_BYTES,
   deriveCustomHealthUrl,
   finalizeVietnameseCaption,
@@ -36,237 +36,70 @@ const upload = multer({
   },
 });
 
-function getGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    throw new Error(
-      'Hệ thống chưa được cấu hình GEMINI_API_KEY trong biến môi trường máy chủ.'
-    );
-  }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
-}
-
-function buildVietnamesePrompt(style: CaptionStyle): string {
-  const base =
-    'Bạn là hệ thống thị giác máy tính kết hợp xử lý ngôn ngữ tự nhiên chuyên sinh câu mô tả hình ảnh tiếng Việt tự nhiên, chính xác, khách quan và chỉ mô tả những gì thực sự quan sát được trong ảnh (không suy đoán vô căn cứ).';
-
-  if (style === 'concise') {
-    return `${base}
-Yêu cầu phong cách NGẮN GỌN:
-- Trường "caption": đúng 1 câu tiếng Việt súc tích (khoảng 12–22 từ), giàu thông tin, phù hợp làm mô tả ảnh (alt-text).
-- Trả về đầy đủ các trường phân tích subject (chủ thể chính), action (hành động/trạng thái), setting (bối cảnh/không gian), và keywords (4–5 từ khóa tiếng Việt ngắn gọn).`;
-  }
-
-  if (style === 'detailed') {
-    return `${base}
-Yêu cầu phong cách CHI TIẾT:
-- Trường "caption": 2 đến 3 câu tiếng Việt mạch lạc, tự nhiên (khoảng 45–80 từ), mô tả rõ chủ thể, hành động, chi tiết trang phục/đồ vật nổi bật, ánh sáng, màu sắc và không gian xung quanh.
-- Trả về đầy đủ các trường phân tích subject, action, setting và keywords (5–6 từ khóa tiếng Việt cụ thể).`;
-  }
-
-  return `${base}
-Yêu cầu phong cách TỰ NHIÊN (chuẩn COCO tiếng Việt):
-- Mô tả hình ảnh bằng tiếng Việt, tập trung vào chủ thể, hành động và bối cảnh quan sát được.
-- Trường "caption": 1 đến 2 câu tiếng Việt tự nhiên, chuẩn xác (khoảng 20–40 từ).
-- Trả về đầy đủ các trường phân tích subject, action, setting và keywords (4–6 từ khóa tiếng Việt cụ thể).`;
-}
-
-function isTransientOverloadError(error: unknown): boolean {
-  const msg = error instanceof Error ? error.message : String(error ?? '');
-  return (
-    msg.includes('503') ||
-    msg.includes('UNAVAILABLE') ||
-    msg.includes('high demand') ||
-    msg.includes('429') ||
-    msg.includes('RESOURCE_EXHAUSTED')
-  );
-}
-
-function formatVietnameseApiError(error: unknown): string {
-  const msg = error instanceof Error ? error.message : String(error ?? '');
-  if (msg.includes('503') || msg.includes('UNAVAILABLE') || msg.includes('high demand')) {
-    return 'Máy chủ AI hiện đang quá tải tạm thời (lỗi 503). Hệ thống đã tự động thử lại nhưng vẫn chưa phản hồi — vui lòng đợi vài giây rồi nhấn "Sinh mô tả ảnh" lần nữa.';
-  }
-  if (msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED')) {
-    return 'Hệ thống đang tạm chạm giới hạn lượt gọi API (lỗi 429). Vui lòng thử lại sau ít phút.';
-  }
-  if (msg.includes('API_KEY_INVALID') || msg.includes('PERMISSION_DENIED')) {
-    return 'Khóa API chưa hợp lệ hoặc thiếu quyền truy cập. Vui lòng kiểm tra cấu hình trong mục Settings > Secrets.';
-  }
-  return msg || 'Đã xảy ra lỗi không xác định khi sinh mô tả ảnh.';
-}
-
 async function sleep(ms: number): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function generateWithGemini(
+function isRetryableGradioStatus(status?: number): boolean {
+  return status === 408 || status === 502 || status === 503 || status === 504;
+}
+
+async function uploadImageToGradioSpace(
+  spaceOrigin: string,
   imageBuffer: Buffer,
   mimeType: string,
-  style: CaptionStyle
-) {
-  const ai = getGeminiClient();
-  const startedAt = Date.now();
-  const base64Image = imageBuffer.toString('base64');
-  const promptText = buildVietnamesePrompt(style);
-
-  const schema = {
-    type: Type.OBJECT,
-    properties: {
-      caption: {
-        type: Type.STRING,
-        description: 'Câu mô tả hình ảnh bằng tiếng Việt tự nhiên.',
-      },
-      subject: {
-        type: Type.STRING,
-        description: 'Chủ thể chính xuất hiện trong ảnh (ngắn gọn bằng tiếng Việt).',
-      },
-      action: {
-        type: Type.STRING,
-        description: 'Hành động hoặc trạng thái nổi bật của chủ thể.',
-      },
-      setting: {
-        type: Type.STRING,
-        description: 'Bối cảnh, không gian và ánh sáng trong ảnh.',
-      },
-      keywords: {
-        type: Type.ARRAY,
-        items: { type: Type.STRING },
-        description: 'Danh sách 4 đến 6 từ khóa tiếng Việt đặc trưng cho ảnh.',
-      },
-    },
-    required: ['caption', 'subject', 'action', 'setting', 'keywords'],
-  };
-
-  const attempts: {
-    model: string;
-    thinkingLevel: ThinkingLevel;
-    label: string;
-    delayBeforeMs: number;
-    timeoutMs: number;
-  }[] = [
-    {
-      model: 'gemini-4-hydrogen',
-      thinkingLevel: ThinkingLevel.LOW,
-      label: 'Vision-Language AI (Tiếng Việt)',
-      delayBeforeMs: 0,
-      timeoutMs: 12_000,
-    },
-    {
-      model: 'gemini-3.1-flash-lite',
-      thinkingLevel: ThinkingLevel.MINIMAL,
-      label: 'Vision-Language AI · Flash Lite (Tiếng Việt)',
-      delayBeforeMs: 300,
-      timeoutMs: 15_000,
-    },
-    {
-      model: 'gemini-3.1-flash-lite',
-      thinkingLevel: ThinkingLevel.MINIMAL,
-      label: 'Vision-Language AI · Flash Lite (Tiếng Việt)',
-      delayBeforeMs: 1200,
-      timeoutMs: 15_000,
-    },
-  ];
-
-  let responseText = '';
-  let usedLabel = attempts[0].label;
-  let lastError: unknown = null;
-
-  for (const attempt of attempts) {
-    if (attempt.delayBeforeMs > 0) {
-      await sleep(attempt.delayBeforeMs);
+  fileName: string,
+  signal: AbortSignal
+): Promise<string> {
+  let lastError: Error | null = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (attempt > 0) {
+      await sleep(1500);
     }
     try {
-      const response = await Promise.race([
-        ai.models.generateContent({
-          model: attempt.model,
-          contents: {
-            parts: [
-              {
-                inlineData: {
-                  mimeType,
-                  data: base64Image,
-                },
-              },
-              {
-                text: promptText,
-              },
-            ],
-          },
-          config: {
-            thinkingConfig: { thinkingLevel: attempt.thinkingLevel },
-            responseMimeType: 'application/json',
-            responseSchema: schema,
-          },
-        }),
-        new Promise<never>((_, reject) =>
-          setTimeout(
-            () => reject(new Error('503 UNAVAILABLE: timeout waiting for model')),
-            attempt.timeoutMs
-          )
-        ),
-      ]);
+      const uploadForm = new FormData();
+      const uint8 = new Uint8Array(imageBuffer);
+      const blob = new Blob([uint8], { type: mimeType });
+      uploadForm.append('files', blob, fileName || 'image.jpg');
 
-      const raw = (response.text ?? '').trim();
-      if (raw) {
-        responseText = raw;
-        usedLabel = attempt.label;
-        lastError = null;
-        break;
+      const uploadRes = await fetch(`${spaceOrigin}/gradio_api/upload`, {
+        method: 'POST',
+        body: uploadForm,
+        signal,
+      });
+      if (!uploadRes.ok) {
+        const errText = await uploadRes.text().catch(() => '');
+        lastError = new Error(
+          `Không thể tải ảnh lên Hugging Face Space (HTTP ${uploadRes.status})${errText ? `: ${errText.slice(0, 160)}` : ''}`
+        );
+        if (isRetryableGradioStatus(uploadRes.status) && attempt === 0) {
+          continue;
+        }
+        throw lastError;
       }
-      lastError = new Error('Mô hình không trả về dữ liệu mô tả. Vui lòng thử lại.');
+      const uploadedPaths = (await uploadRes.json().catch(() => null)) as unknown;
+      const remotePath =
+        Array.isArray(uploadedPaths) && typeof uploadedPaths[0] === 'string'
+          ? uploadedPaths[0]
+          : '';
+      if (!remotePath) {
+        throw new Error('Hugging Face Space không trả về đường dẫn tệp sau khi tải ảnh lên.');
+      }
+      return remotePath;
     } catch (err) {
-      lastError = err;
-      if (!isTransientOverloadError(err)) {
-        break;
+      if (err instanceof Error && err.name === 'AbortError') {
+        throw err;
+      }
+      lastError =
+        err instanceof Error
+          ? err
+          : new Error('Lỗi mạng khi tải ảnh lên Hugging Face Space.');
+      if (attempt === 0) {
+        continue;
       }
     }
   }
-
-  if (!responseText) {
-    throw new Error(formatVietnameseApiError(lastError));
-  }
-
-  let parsed: {
-    caption?: string;
-    subject?: string;
-    action?: string;
-    setting?: string;
-    keywords?: string[];
-  };
-  try {
-    parsed = JSON.parse(responseText);
-  } catch {
-    parsed = {
-      caption: responseText,
-      subject: 'Chủ thể quan sát được',
-      action: 'Trạng thái trong khung hình',
-      setting: 'Bối cảnh ảnh',
-      keywords: [],
-    };
-  }
-
-  return {
-    caption: (parsed.caption ?? '').trim(),
-    style,
-    analysis: {
-      subject: (parsed.subject ?? '').trim() || 'Chủ thể chính',
-      action: (parsed.action ?? '').trim() || 'Quan sát trực tiếp',
-      setting: (parsed.setting ?? '').trim() || 'Không gian trong ảnh',
-      keywords: Array.isArray(parsed.keywords) ? parsed.keywords.slice(0, 6) : [],
-    },
-    engineUsed: 'cloud' as const,
-    modelLabel: usedLabel,
-    processingMs: Date.now() - startedAt,
-    createdAt: new Date().toISOString(),
-  };
+  throw lastError || new Error('Không thể tải ảnh lên Hugging Face Space.');
 }
 
 async function invokeGradioPredictEndpoint(
@@ -277,56 +110,77 @@ async function invokeGradioPredictEndpoint(
   signal: AbortSignal
 ): Promise<
   | { ok: true; caption: string }
-  | { ok: false; error: string; isQuotaError?: boolean; status?: number }
-> {
-  const callRes = await fetch(`${spaceOrigin}/gradio_api/call/${endpointName}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      data: [
-        {
-          path: remotePath,
-          meta: { _type: 'gradio.FileData' },
-        },
-        style,
-      ],
-    }),
-    signal,
-  });
-  if (!callRes.ok) {
-    const errText = await callRes.text().catch(() => '');
-    return {
-      ok: false,
-      status: callRes.status,
-      error: `Không gọi được hàm /${endpointName} trên Space (HTTP ${callRes.status})${errText ? `: ${errText.slice(0, 160)}` : ''}`,
-    };
-  }
-  const callData = (await callRes.json()) as { event_id?: string };
-  if (!callData.event_id) {
-    return {
-      ok: false,
-      error: `Hugging Face Space không trả về event_id cho /${endpointName}.`,
-    };
-  }
-
-  const streamRes = await fetch(
-    `${spaceOrigin}/gradio_api/call/${endpointName}/${callData.event_id}`,
-    {
-      method: 'GET',
-      headers: { Accept: 'text/event-stream' },
-      signal,
+  | {
+      ok: false;
+      error: string;
+      isQuotaError?: boolean;
+      isConnectionDrop?: boolean;
+      status?: number;
     }
-  );
-  if (!streamRes.ok) {
-    const errText = await streamRes.text().catch(() => '');
+> {
+  try {
+    const callRes = await fetch(`${spaceOrigin}/gradio_api/call/${endpointName}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        data: [
+          {
+            path: remotePath,
+            meta: { _type: 'gradio.FileData' },
+          },
+          style,
+        ],
+      }),
+      signal,
+    });
+    if (!callRes.ok) {
+      const errText = await callRes.text().catch(() => '');
+      return {
+        ok: false,
+        status: callRes.status,
+        isConnectionDrop: isRetryableGradioStatus(callRes.status),
+        error: `Không gọi được hàm /${endpointName} trên Space (HTTP ${callRes.status})${errText ? `: ${errText.slice(0, 160)}` : ''}`,
+      };
+    }
+    const callData = (await callRes.json().catch(() => ({}))) as { event_id?: string };
+    if (!callData.event_id) {
+      return {
+        ok: false,
+        isConnectionDrop: true,
+        error: `Hugging Face Space không trả về event_id cho /${endpointName}.`,
+      };
+    }
+
+    const streamRes = await fetch(
+      `${spaceOrigin}/gradio_api/call/${endpointName}/${callData.event_id}`,
+      {
+        method: 'GET',
+        headers: { Accept: 'text/event-stream' },
+        signal,
+      }
+    );
+    if (!streamRes.ok) {
+      const errText = await streamRes.text().catch(() => '');
+      return {
+        ok: false,
+        status: streamRes.status,
+        isConnectionDrop: isRetryableGradioStatus(streamRes.status),
+        error: `Lỗi đọc kết quả từ /${endpointName} (HTTP ${streamRes.status})${errText ? `: ${errText.slice(0, 160)}` : ''}`,
+      };
+    }
+    const rawSse = await streamRes.text();
+    return parseGradioSseOutput(rawSse);
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw err;
+    }
     return {
       ok: false,
-      status: streamRes.status,
-      error: `Lỗi đọc kết quả từ /${endpointName} (HTTP ${streamRes.status})${errText ? `: ${errText.slice(0, 160)}` : ''}`,
+      isConnectionDrop: true,
+      error:
+        'Kết nối tới Hugging Face Space bị gián đoạn đột ngột trong lúc sinh mô tả. Vui lòng thử lại.',
     };
   }
-  const rawSse = await streamRes.text();
-  return parseGradioSseOutput(rawSse);
 }
 
 async function generateWithGradioSpace(
@@ -338,36 +192,20 @@ async function generateWithGradioSpace(
 ) {
   const startedAt = Date.now();
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 150_000);
+  // 240 giây để đảm bảo cả lượt CPU dự phòng đầy đủ 256 token hoàn tất trọn vẹn
+  const timeoutId = setTimeout(() => controller.abort(), 240_000);
 
   try {
     // Step 1: Upload image file to Gradio Space (/gradio_api/upload)
-    const uploadForm = new FormData();
-    const uint8 = new Uint8Array(imageBuffer);
-    const blob = new Blob([uint8], { type: mimeType });
-    uploadForm.append('files', blob, fileName || 'image.jpg');
+    let remotePath = await uploadImageToGradioSpace(
+      spaceOrigin,
+      imageBuffer,
+      mimeType,
+      fileName,
+      controller.signal
+    );
 
-    const uploadRes = await fetch(`${spaceOrigin}/gradio_api/upload`, {
-      method: 'POST',
-      body: uploadForm,
-      signal: controller.signal,
-    });
-    if (!uploadRes.ok) {
-      const errText = await uploadRes.text().catch(() => '');
-      throw new Error(
-        `Không thể tải ảnh lên Hugging Face Space (HTTP ${uploadRes.status})${errText ? `: ${errText.slice(0, 160)}` : ''}`
-      );
-    }
-    const uploadedPaths = (await uploadRes.json()) as unknown;
-    const remotePath =
-      Array.isArray(uploadedPaths) && typeof uploadedPaths[0] === 'string'
-        ? uploadedPaths[0]
-        : '';
-    if (!remotePath) {
-      throw new Error('Hugging Face Space không trả về đường dẫn tệp sau khi tải ảnh lên.');
-    }
-
-    // Step 2: Try fast ZeroGPU endpoint first (/gradio_api/call/predict)
+    // Step 2: Try fast ZeroGPU endpoint first (/gradio_api/call/predict) with 1 retry on transient drop
     let usedCpuFallback = false;
     let parsedSse = await invokeGradioPredictEndpoint(
       spaceOrigin,
@@ -377,21 +215,58 @@ async function generateWithGradioSpace(
       controller.signal
     );
 
+    if (!parsedSse.ok && parsedSse.isConnectionDrop) {
+      await sleep(1500);
+      remotePath = await uploadImageToGradioSpace(
+        spaceOrigin,
+        imageBuffer,
+        mimeType,
+        fileName,
+        controller.signal
+      );
+      parsedSse = await invokeGradioPredictEndpoint(
+        spaceOrigin,
+        'predict',
+        remotePath,
+        style,
+        controller.signal
+      );
+    }
+
     // Step 3: If ZeroGPU hits hourly free quota, seamlessly fall back to unlimited CPU (/predict_cpu)
     if (!parsedSse.ok && parsedSse.isQuotaError) {
-      const cpuResult = await invokeGradioPredictEndpoint(
+      let cpuResult = await invokeGradioPredictEndpoint(
         spaceOrigin,
         'predict_cpu',
         remotePath,
         style,
         controller.signal
       );
+      if (!cpuResult.ok && cpuResult.isConnectionDrop) {
+        await sleep(1500);
+        remotePath = await uploadImageToGradioSpace(
+          spaceOrigin,
+          imageBuffer,
+          mimeType,
+          fileName,
+          controller.signal
+        );
+        cpuResult = await invokeGradioPredictEndpoint(
+          spaceOrigin,
+          'predict_cpu',
+          remotePath,
+          style,
+          controller.signal
+        );
+      }
       if (cpuResult.ok) {
         parsedSse = cpuResult;
         usedCpuFallback = true;
-      } else {
-        // Space still runs older app.py without /predict_cpu (Gradio 6 returns 404 or 500)
+      } else if (cpuResult.status === 404) {
+        // Space still runs older app.py without /predict_cpu
         throw new Error(parsedSse.error);
+      } else {
+        throw new Error(cpuResult.error);
       }
     }
 
@@ -399,30 +274,35 @@ async function generateWithGradioSpace(
       throw new Error(parsedSse.error);
     }
 
+    const finalCaption = finalizeVietnameseCaption(parsedSse.caption);
+    if (!finalCaption) {
+      throw new Error('Hugging Face Space trả về câu mô tả trống. Vui lòng thử lại.');
+    }
+
     return {
-      caption: finalizeVietnameseCaption(parsedSse.caption),
+      caption: finalCaption,
       style,
       analysis: {
         subject: 'Sinh trực tiếp từ checkpoint CLIP + Qwen2.5',
         action: usedCpuFallback
-          ? 'Giải mã tự hồi quy trên CPU dự phòng (HF Space)'
-          : 'Giải mã tự hồi quy trên Hugging Face ZeroGPU',
+          ? 'Giải mã tự hồi quy trên CPU dự phòng (cùng độ dài tối đa 256 token)'
+          : 'Giải mã tự hồi quy trên Hugging Face ZeroGPU (fp16 + LoRA fp32)',
         setting: 'Đầu vào chuẩn hóa 336×336',
         keywords: usedCpuFallback
-          ? ['CLIP ViT-L/14', 'Qwen2.5-1.5B', 'LoRA', 'HF CPU']
-          : ['CLIP ViT-L/14', 'Qwen2.5-1.5B', 'LoRA', 'ZeroGPU'],
+          ? ['CLIP ViT-L/14', 'Qwen2.5-1.5B', 'LoRA', 'HF CPU · 256 tok']
+          : ['CLIP ViT-L/14', 'Qwen2.5-1.5B', 'LoRA fp32', 'ZeroGPU'],
       },
       engineUsed: 'custom' as const,
       modelLabel: usedCpuFallback
-        ? 'CLIP ViT-L/14-336 + Qwen2.5-1.5B LoRA (HF Space CPU · không giới hạn)'
-        : 'CLIP ViT-L/14-336 + Qwen2.5-1.5B LoRA (ZeroGPU)',
+        ? 'CLIP ViT-L/14-336 + Qwen2.5-1.5B LoRA (HF Space CPU · cùng độ dài 256 token)'
+        : 'CLIP ViT-L/14-336 + Qwen2.5-1.5B LoRA fp32 (ZeroGPU fp16)',
       processingMs: Date.now() - startedAt,
       createdAt: new Date().toISOString(),
     };
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') {
       throw new Error(
-        'Kết nối tới Hugging Face Space quá thời gian chờ (150 giây). Space có thể đang khởi động lại, vui lòng thử lại.'
+        'Kết nối tới Hugging Face Space quá thời gian chờ (240 giây). Nếu Space vừa khởi động lại hoặc đang chạy CPU dự phòng 256 token, vui lòng thử lại sau ít phút.'
       );
     }
     throw err;
@@ -537,7 +417,8 @@ async function startServer() {
       status: 'ok',
       service: 'vietcaption-api',
       supportedStyles: ['natural', 'detailed', 'concise'],
-      cloudEngineReady: Boolean(process.env.GEMINI_API_KEY),
+      engine: 'checkpoint-api',
+      defaultEndpoint: process.env.CUSTOM_CHECKPOINT_ENDPOINT || DEFAULT_CUSTOM_ENDPOINT,
     });
   });
 
@@ -712,23 +593,18 @@ async function startServer() {
           ? rawStyle
           : 'natural';
 
-      const engine = req.body?.engine === 'custom' ? 'custom' : 'cloud';
       const customEndpoint =
-        typeof req.body?.customEndpoint === 'string' ? req.body.customEndpoint.trim() : '';
+        (typeof req.body?.customEndpoint === 'string' && req.body.customEndpoint.trim()) ||
+        process.env.CUSTOM_CHECKPOINT_ENDPOINT ||
+        DEFAULT_CUSTOM_ENDPOINT;
 
-      if (engine === 'custom') {
-        const result = await generateWithCustomEndpoint(
-          customEndpoint,
-          imageBuffer,
-          mimeType,
-          fileName,
-          style
-        );
-        res.json(result);
-        return;
-      }
-
-      const result = await generateWithGemini(imageBuffer, mimeType, style);
+      const result = await generateWithCustomEndpoint(
+        customEndpoint,
+        imageBuffer,
+        mimeType,
+        fileName,
+        style
+      );
       res.json(result);
     } catch (error) {
       const message =
@@ -760,9 +636,13 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`ViệtCaption server listening on http://0.0.0.0:${PORT}`);
   });
+  // Giữ kết nối mở đủ lâu cho các lượt suy luận CPU dự phòng trên Hugging Face Spaces
+  server.requestTimeout = 300_000;
+  server.headersTimeout = 65_000;
+  server.keepAliveTimeout = 65_000;
 }
 
 startServer().catch((err) => {

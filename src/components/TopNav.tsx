@@ -11,8 +11,6 @@ interface TopNavProps {
 const NAV_ITEMS: { id: ActiveTab; label: string }[] = [
   { id: 'studio', label: 'Studio mô tả' },
   { id: 'history', label: 'Lịch sử' },
-  { id: 'api', label: 'Tài liệu API' },
-  { id: 'architecture', label: 'Kiến trúc mô hình' },
 ];
 
 export function TopNav({
@@ -30,7 +28,7 @@ export function TopNav({
           onClick={() => onSelectTab('studio')}
           className="text-lg font-bold tracking-tight text-[#111318] hover:text-[#1D4ED8] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
         >
-          ViệtCaption
+          ViMM-Cap
         </button>
 
         {/* Zone 2: Clean Single-Line Navigation Links */}

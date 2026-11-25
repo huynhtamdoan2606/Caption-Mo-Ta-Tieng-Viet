@@ -10,12 +10,14 @@ import type {
   CaptionResult,
   CaptionStyle,
   HistoryItem,
-  InferenceEngine,
   SampleImage,
   SelectedImage,
 } from './types/caption';
 import {
+  parseApiJsonResponse,
   parseCaptionResponse,
+  resolveCustomEndpoint,
+  resolveTabFromSearch,
   validateCustomEndpointUrl,
   validateImageFile,
 } from './utils/captionUtils';
@@ -26,9 +28,17 @@ const MAX_HISTORY_ITEMS = 30;
 
 function loadCustomEndpointFromStorage(): string {
   try {
-    return window.localStorage.getItem(CUSTOM_ENDPOINT_STORAGE_KEY) || '';
+    return resolveCustomEndpoint(window.localStorage.getItem(CUSTOM_ENDPOINT_STORAGE_KEY));
   } catch {
-    return '';
+    return resolveCustomEndpoint(null);
+  }
+}
+
+function loadInitialTab(): ActiveTab {
+  try {
+    return resolveTabFromSearch(window.location.search);
+  } catch {
+    return 'studio';
   }
 }
 
@@ -87,11 +97,10 @@ async function createThumbnailDataUrl(src: string): Promise<string> {
 }
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<ActiveTab>('studio');
+  const [activeTab, setActiveTab] = useState<ActiveTab>(() => loadInitialTab());
   const [selectedImage, setSelectedImage] = useState<SelectedImage | null>(null);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [style, setStyle] = useState<CaptionStyle>('natural');
-  const [engine, setEngine] = useState<InferenceEngine>('cloud');
   const [customEndpoint, setCustomEndpoint] = useState<string>(() =>
     loadCustomEndpointFromStorage()
   );
@@ -102,6 +111,27 @@ export default function App() {
   const [history, setHistory] = useState<HistoryItem[]>(() => loadHistoryFromStorage());
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    const handlePopState = () => {
+      setActiveTab(resolveTabFromSearch(window.location.search));
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  const handleSelectTab = useCallback((tab: ActiveTab) => {
+    setActiveTab(tab);
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has('view')) {
+        url.searchParams.delete('view');
+        window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+      }
+    } catch {
+      // Ignore history API errors
+    }
+  }, []);
 
   useEffect(() => {
     try {
@@ -200,47 +230,79 @@ export default function App() {
       return;
     }
 
-    if (engine === 'custom') {
-      const urlValidation = validateCustomEndpointUrl(customEndpoint);
-      if (!urlValidation.valid) {
-        setError(urlValidation.error || 'URL API checkpoint chưa hợp lệ.');
-        return;
-      }
+    const urlValidation = validateCustomEndpointUrl(customEndpoint);
+    if (!urlValidation.valid) {
+      setError(urlValidation.error || 'URL API checkpoint chưa hợp lệ.');
+      return;
     }
 
     setIsGenerating(true);
     setError(null);
 
     try {
-      const formData = new FormData();
+      let imagePayload: Blob;
+      let imageFileName: string;
       if (selectedFile) {
-        formData.append('image', selectedFile, selectedFile.name);
+        imagePayload = selectedFile;
+        imageFileName = selectedFile.name;
       } else {
         const res = await fetch(selectedImage.src);
         if (!res.ok) {
           throw new Error('Không thể đọc dữ liệu ảnh đã chọn để gửi lên máy chủ.');
         }
-        const blob = await res.blob();
-        formData.append('image', blob, selectedImage.name);
+        imagePayload = await res.blob();
+        imageFileName = selectedImage.name;
       }
-      formData.append('style', style);
-      formData.append('engine', engine);
-      if (engine === 'custom') {
+
+      let rawJson: unknown = null;
+      let lastFetchError: string | null = null;
+
+      for (let attempt = 0; attempt < 2; attempt++) {
+        if (attempt > 0) {
+          await new Promise((resolve) => window.setTimeout(resolve, 1500));
+        }
+        const formData = new FormData();
+        formData.append('image', imagePayload, imageFileName);
+        formData.append('style', style);
+        formData.append('engine', 'custom');
         formData.append('customEndpoint', customEndpoint.trim());
+
+        let response: Response;
+        try {
+          response = await fetch('/api/caption', {
+            method: 'POST',
+            body: formData,
+          });
+        } catch {
+          lastFetchError =
+            'Mất kết nối mạng tới máy chủ web. Vui lòng kiểm tra kết nối rồi thử lại.';
+          if (attempt === 0) continue;
+          throw new Error(lastFetchError);
+        }
+
+        const responseText = await response.text().catch(() => '');
+        const checkedResponse = parseApiJsonResponse(
+          response.status,
+          response.headers.get('content-type'),
+          responseText
+        );
+
+        if (checkedResponse.ok) {
+          rawJson = checkedResponse.data;
+          lastFetchError = null;
+          break;
+        }
+
+        lastFetchError = checkedResponse.error;
+        if (!checkedResponse.retryable || attempt > 0) {
+          throw new Error(checkedResponse.error);
+        }
       }
 
-      const response = await fetch('/api/caption', {
-        method: 'POST',
-        body: formData,
-      });
-
-      const rawJson = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        const message =
-          typeof rawJson?.error === 'string'
-            ? rawJson.error
-            : `Máy chủ trả về lỗi HTTP ${response.status}.`;
-        throw new Error(message);
+      if (rawJson === null) {
+        throw new Error(
+          lastFetchError || 'Không nhận được phản hồi hợp lệ từ máy chủ. Vui lòng thử lại.'
+        );
       }
 
       const parsed = parseCaptionResponse(rawJson, style);
@@ -269,7 +331,7 @@ export default function App() {
     } finally {
       setIsGenerating(false);
     }
-  }, [selectedImage, selectedFile, style, engine, customEndpoint]);
+  }, [selectedImage, selectedFile, style, customEndpoint]);
 
   const handleOpenHistoryItem = useCallback(async (item: HistoryItem) => {
     const dims = await measureImageDimensions(item.thumbnailSrc);
@@ -326,7 +388,7 @@ export default function App() {
       <TopNav
         activeTab={activeTab}
         historyCount={history.length}
-        onSelectTab={setActiveTab}
+        onSelectTab={handleSelectTab}
         onTriggerUpload={handleTriggerUpload}
       />
 
@@ -335,7 +397,6 @@ export default function App() {
           <CaptionStudio
             selectedImage={selectedImage}
             style={style}
-            engine={engine}
             customEndpoint={customEndpoint}
             isGenerating={isGenerating}
             result={result}
@@ -344,11 +405,9 @@ export default function App() {
             onSelectSample={handleSelectSample}
             onClearImage={handleClearImage}
             onChangeStyle={setStyle}
-            onChangeEngine={setEngine}
             onChangeCustomEndpoint={setCustomEndpoint}
             onGenerate={handleGenerate}
             onOpenLightbox={() => setLightboxOpen(true)}
-            onOpenApiDocs={() => setActiveTab('api')}
             fileInputRef={fileInputRef}
           />
         ) : null}
@@ -359,7 +418,7 @@ export default function App() {
             onOpenInStudio={handleOpenHistoryItem}
             onDeleteItem={handleDeleteHistoryItem}
             onClearAll={handleClearHistory}
-            onGoToStudio={() => setActiveTab('studio')}
+            onGoToStudio={() => handleSelectTab('studio')}
           />
         ) : null}
 
@@ -370,23 +429,9 @@ export default function App() {
 
       <footer className="border-t border-neutral-200 bg-white mt-12">
         <div className="max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 py-6 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-neutral-500">
-          <p>ViệtCaption — Hệ thống sinh mô tả ảnh tiếng Việt (Thị giác máy tính & NLP)</p>
-          <div className="flex items-center gap-5">
-            <button
-              type="button"
-              onClick={() => setActiveTab('api')}
-              className="hover:text-[#111318] transition-colors cursor-pointer"
-            >
-              Tài liệu API
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('architecture')}
-              className="hover:text-[#111318] transition-colors cursor-pointer"
-            >
-              Kiến trúc mô hình
-            </button>
-          </div>
+          <p>
+            ViMM-Cap — Hệ thống sinh mô tả ảnh tiếng Việt dựa trên kiến trúc học sâu đa phương thức
+          </p>
         </div>
       </footer>
 
