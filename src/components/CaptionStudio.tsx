@@ -27,6 +27,7 @@ import {
   extractEndpointHostLabel,
   formatDuration,
   formatFileSize,
+  selectVietnameseSpeechVoice,
   validateCustomEndpointUrl,
 } from '../utils/captionUtils';
 
@@ -68,6 +69,8 @@ export function CaptionStudio({
   const [isDragging, setIsDragging] = useState(false);
   const [copied, setCopied] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
+  const [isLoadingSpeech, setIsLoadingSpeech] = useState(false);
+  const [speechNotice, setSpeechNotice] = useState<string | null>(null);
   const [showEnginePanel, setShowEnginePanel] = useState(false);
   const [isCheckingEndpoint, setIsCheckingEndpoint] = useState(false);
   const [endpointStatus, setEndpointStatus] = useState<{
@@ -78,6 +81,9 @@ export function CaptionStudio({
   const [mainImageBroken, setMainImageBroken] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
   const checkRequestIdRef = useRef(0);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const audioCacheRef = useRef<{ text: string; url: string } | null>(null);
+  const speechAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     setEndpointStatus(null);
@@ -175,23 +181,46 @@ export function CaptionStudio({
     return () => window.removeEventListener('paste', handlePaste);
   }, [onSelectFile]);
 
-  // Cleanup speech synthesis on unmount or caption change
+  const stopActiveSpeech = () => {
+    if (speechAbortRef.current) {
+      speechAbortRef.current.abort();
+      speechAbortRef.current = null;
+    }
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current.currentTime = 0;
+      audioRef.current = null;
+    }
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+    setIsLoadingSpeech(false);
+    setIsSpeaking(false);
+  };
+
+  // Cleanup audio and speech synthesis on unmount or caption change
   useEffect(() => {
     return () => {
-      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        window.speechSynthesis.cancel();
+      stopActiveSpeech();
+      if (audioCacheRef.current) {
+        URL.revokeObjectURL(audioCacheRef.current.url);
+        audioCacheRef.current = null;
       }
       if (copyTimerRef.current) {
         window.clearTimeout(copyTimerRef.current);
       }
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
-      setIsSpeaking(false);
+    stopActiveSpeech();
+    setSpeechNotice(null);
+    if (audioCacheRef.current && audioCacheRef.current.text !== result?.caption) {
+      URL.revokeObjectURL(audioCacheRef.current.url);
+      audioCacheRef.current = null;
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [result?.caption]);
 
   const handleCopyCaption = async () => {
@@ -204,23 +233,101 @@ export function CaptionStudio({
     }
   };
 
-  const handleToggleSpeech = () => {
-    if (!result?.caption || typeof window === 'undefined' || !('speechSynthesis' in window)) {
-      return;
+  const speakWithVietnameseBrowserVoice = (text: string): boolean => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      return false;
     }
-    if (isSpeaking) {
-      window.speechSynthesis.cancel();
-      setIsSpeaking(false);
-      return;
+    const viVoice = selectVietnameseSpeechVoice(window.speechSynthesis.getVoices());
+    if (!viVoice) {
+      return false;
     }
     window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(result.caption);
-    utterance.lang = 'vi-VN';
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.voice = viVoice;
+    utterance.lang = viVoice.lang || 'vi-VN';
     utterance.rate = 0.96;
     utterance.onend = () => setIsSpeaking(false);
     utterance.onerror = () => setIsSpeaking(false);
     setIsSpeaking(true);
     window.speechSynthesis.speak(utterance);
+    return true;
+  };
+
+  const handleToggleSpeech = async () => {
+    if (!result?.caption || typeof window === 'undefined') {
+      return;
+    }
+    if (isSpeaking || isLoadingSpeech) {
+      stopActiveSpeech();
+      return;
+    }
+
+    const captionText = result.caption;
+    setSpeechNotice(null);
+
+    try {
+      let audioUrl =
+        audioCacheRef.current && audioCacheRef.current.text === captionText
+          ? audioCacheRef.current.url
+          : '';
+
+      if (!audioUrl) {
+        setIsLoadingSpeech(true);
+        const controller = new AbortController();
+        speechAbortRef.current = controller;
+
+        const res = await fetch('/api/tts', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: captionText }),
+          signal: controller.signal,
+        });
+
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        const blob = await res.blob();
+        if (blob.size === 0) {
+          throw new Error('Empty audio');
+        }
+        if (audioCacheRef.current) {
+          URL.revokeObjectURL(audioCacheRef.current.url);
+        }
+        audioUrl = URL.createObjectURL(blob);
+        audioCacheRef.current = { text: captionText, url: audioUrl };
+        speechAbortRef.current = null;
+        setIsLoadingSpeech(false);
+      }
+
+      const audio = new Audio(audioUrl);
+      audioRef.current = audio;
+      audio.onended = () => {
+        if (audioRef.current === audio) {
+          audioRef.current = null;
+        }
+        setIsSpeaking(false);
+      };
+      audio.onerror = () => {
+        if (audioRef.current === audio) {
+          audioRef.current = null;
+        }
+        setIsSpeaking(false);
+      };
+      setIsSpeaking(true);
+      await audio.play();
+    } catch (err) {
+      setIsLoadingSpeech(false);
+      speechAbortRef.current = null;
+      if (err instanceof Error && err.name === 'AbortError') {
+        return;
+      }
+      // Only fall back to browser speech synthesis if an actual Vietnamese voice is installed
+      if (!speakWithVietnameseBrowserVoice(captionText)) {
+        setSpeechNotice(
+          'Không tải được giọng đọc tiếng Việt lúc này và thiết bị chưa cài giọng tiếng Việt. Vui lòng thử lại.'
+        );
+      }
+    }
   };
 
   const handleExportJson = () => {
@@ -530,10 +637,19 @@ export function CaptionStudio({
                       <button
                         type="button"
                         onClick={handleToggleSpeech}
-                        aria-label={isSpeaking ? 'Dừng đọc mô tả' : 'Nghe đọc mô tả tiếng Việt'}
+                        aria-label={
+                          isSpeaking || isLoadingSpeech
+                            ? 'Dừng đọc mô tả'
+                            : 'Nghe đọc mô tả tiếng Việt'
+                        }
                         className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-neutral-600 hover:text-[#111318] hover:bg-neutral-100 rounded-lg transition-colors whitespace-nowrap cursor-pointer"
                       >
-                        {isSpeaking ? (
+                        {isLoadingSpeech ? (
+                          <>
+                            <RefreshCw className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                            <span>Đang tải...</span>
+                          </>
+                        ) : isSpeaking ? (
                           <>
                             <VolumeX className="w-3.5 h-3.5" aria-hidden="true" />
                             <span>Dừng</span>
@@ -595,6 +711,11 @@ export function CaptionStudio({
                   </div>
                 ) : result ? (
                   <div className="space-y-5" data-testid="caption-result">
+                    {speechNotice ? (
+                      <p role="status" className="text-xs text-amber-700 leading-relaxed">
+                        {speechNotice}
+                      </p>
+                    ) : null}
                     <p className="text-base sm:text-[17px] leading-[1.7] text-[#111318] font-medium">
                       {result.caption}
                     </p>

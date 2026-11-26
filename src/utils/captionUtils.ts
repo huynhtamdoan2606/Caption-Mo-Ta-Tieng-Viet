@@ -532,5 +532,126 @@ export function finalizeVietnameseCaption(raw: string): string {
   return withoutTrailingPunct ? `${withoutTrailingPunct}.` : cleaned;
 }
 
+export function splitTextForTts(rawText: string, maxChars = 180): string[] {
+  const normalized = rawText.replace(/\s+/g, ' ').trim();
+  if (!normalized) return [];
+  const limit = Math.max(40, Math.floor(maxChars));
+  if (normalized.length <= limit) return [normalized];
+
+  const chunks: string[] = [];
+  const sentences = normalized
+    .split(/(?<=[.!?…])\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const pushLongSegment = (segment: string) => {
+    // Split on clause boundaries first, then words
+    const clauses = segment
+      .split(/(?<=[,;:\-–—])\s+/)
+      .map((c) => c.trim())
+      .filter(Boolean);
+
+    let buf = '';
+    for (const clause of clauses) {
+      if (clause.length <= limit) {
+        if (!buf) {
+          buf = clause;
+        } else if (buf.length + 1 + clause.length <= limit) {
+          buf = `${buf} ${clause}`;
+        } else {
+          chunks.push(buf);
+          buf = clause;
+        }
+      } else {
+        if (buf) {
+          chunks.push(buf);
+          buf = '';
+        }
+        const words = clause.split(/\s+/);
+        let wordBuf = '';
+        for (const word of words) {
+          if (!wordBuf) {
+            if (word.length <= limit) {
+              wordBuf = word;
+            } else {
+              for (let i = 0; i < word.length; i += limit) {
+                chunks.push(word.slice(i, i + limit));
+              }
+            }
+          } else if (wordBuf.length + 1 + word.length <= limit) {
+            wordBuf = `${wordBuf} ${word}`;
+          } else {
+            chunks.push(wordBuf);
+            wordBuf = word;
+          }
+        }
+        if (wordBuf) {
+          chunks.push(wordBuf);
+        }
+      }
+    }
+    if (buf) {
+      chunks.push(buf);
+    }
+  };
+
+  let current = '';
+  for (const sentence of sentences) {
+    if (sentence.length > limit) {
+      if (current) {
+        chunks.push(current);
+        current = '';
+      }
+      pushLongSegment(sentence);
+      continue;
+    }
+    if (!current) {
+      current = sentence;
+    } else if (current.length + 1 + sentence.length <= limit) {
+      current = `${current} ${sentence}`;
+    } else {
+      chunks.push(current);
+      current = sentence;
+    }
+  }
+  if (current) {
+    chunks.push(current);
+  }
+  return chunks;
+}
+
+export function selectVietnameseSpeechVoice<
+  T extends { lang?: string; name?: string; localService?: boolean },
+>(voices: readonly T[]): T | null {
+  const candidates = voices.filter((voice) => {
+    const lang = (voice.lang || '').toLowerCase().replace(/_/g, '-');
+    const name = (voice.name || '').toLowerCase();
+    return (
+      lang === 'vi' ||
+      lang.startsWith('vi-') ||
+      name.includes('vietnam') ||
+      name.includes('tiếng việt') ||
+      name.includes('hoaimy') ||
+      name.includes('namminh')
+    );
+  });
+
+  if (candidates.length === 0) return null;
+
+  const scoreVoice = (voice: T): number => {
+    const name = (voice.name || '').toLowerCase();
+    let score = 0;
+    if (name.includes('natural') || name.includes('neural')) score += 40;
+    if (name.includes('hoaimy') || name.includes('namminh')) score += 30;
+    if (name.includes('google')) score += 25;
+    if (name.includes('microsoft')) score += 15;
+    if ((voice.lang || '').toLowerCase().replace(/_/g, '-') === 'vi-vn') score += 10;
+    return score;
+  };
+
+  return [...candidates].sort((a, b) => scoreVoice(b) - scoreVoice(a))[0];
+}
+
+
 
 

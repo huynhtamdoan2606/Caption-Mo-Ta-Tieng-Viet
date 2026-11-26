@@ -16,6 +16,8 @@ import {
   parseGradioSseOutput,
   resolveCustomEndpoint,
   resolveTabFromSearch,
+  selectVietnameseSpeechVoice,
+  splitTextForTts,
   stripDataUrlPrefix,
   validateCustomEndpointUrl,
   validateImageFile,
@@ -321,6 +323,36 @@ test('HF Spaces app.py and FastAPI inference_api.py enforce Kaggle parity and eq
   assert.ok(FASTAPI_INFERENCE_SCRIPT.includes('"detailed": TRAIN_PROMPT'));
   assert.ok(FASTAPI_INFERENCE_SCRIPT.includes('"concise": TRAIN_PROMPT'));
   assert.ok(FASTAPI_INFERENCE_SCRIPT.includes('"detailed": 256'));
+});
+
+test('splitTextForTts chunks long Vietnamese captions cleanly under max length', () => {
+  assert.deepEqual(splitTextForTts('   '), []);
+  assert.deepEqual(splitTextForTts('Một câu ngắn.'), ['Một câu ngắn.']);
+
+  const longCaption =
+    'Trong ảnh, một chàng trai trẻ đang đứng trên vỉa hè, quay lưng về phía máy ảnh. Trang phục của anh ấy bao gồm áo sơ mi trắng và quần đen, tạo thêm vẻ ngoài giản dị nhưng đầy phong cách cho hình ảnh. Phông nền của bức ảnh là bức tường màu xám, mang lại sự tương phản rõ rệt với trang phục sáng màu.';
+  const chunks = splitTextForTts(longCaption, 140);
+  assert.ok(chunks.length >= 3);
+  for (const chunk of chunks) {
+    assert.ok(chunk.length <= 140, `Chunk exceeded limit: ${chunk.length}`);
+  }
+  assert.equal(chunks.join(' '), longCaption);
+});
+
+test('selectVietnameseSpeechVoice picks Vietnamese voice and never falls back to English', () => {
+  const englishOnly = [
+    { name: 'Microsoft David - English (United States)', lang: 'en-US' },
+    { name: 'Google US English', lang: 'en-US' },
+  ];
+  assert.equal(selectVietnameseSpeechVoice(englishOnly), null);
+
+  const mixed = [
+    { name: 'Microsoft David - English (United States)', lang: 'en-US' },
+    { name: 'Microsoft An - Vietnamese (Vietnam)', lang: 'vi-VN' },
+    { name: 'Microsoft HoaiMy Online (Natural) - Vietnamese', lang: 'vi-VN' },
+  ];
+  const chosen = selectVietnameseSpeechVoice(mixed);
+  assert.equal(chosen?.name, 'Microsoft HoaiMy Online (Natural) - Vietnamese');
 });
 
 

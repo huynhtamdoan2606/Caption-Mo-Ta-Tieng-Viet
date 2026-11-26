@@ -18,6 +18,7 @@ import {
   finalizeVietnameseCaption,
   isGradioSpaceUrl,
   parseGradioSseOutput,
+  splitTextForTts,
   stripDataUrlPrefix,
   validateCustomEndpointUrl,
 } from './src/utils/captionUtils.ts';
@@ -419,6 +420,69 @@ async function startServer() {
       engine: 'checkpoint-api',
       defaultEndpoint: process.env.CUSTOM_CHECKPOINT_ENDPOINT || DEFAULT_CUSTOM_ENDPOINT,
     });
+  });
+
+  app.post('/api/tts', async (req, res) => {
+    const rawText = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+    if (!rawText) {
+      res.status(400).json({ error: 'Thiếu nội dung tiếng Việt cần đọc.' });
+      return;
+    }
+    if (rawText.length > 2000) {
+      res.status(400).json({ error: 'Nội dung đọc quá dài (tối đa 2000 ký tự).' });
+      return;
+    }
+
+    const chunks = splitTextForTts(rawText, 180).slice(0, 15);
+    if (chunks.length === 0) {
+      res.status(400).json({ error: 'Nội dung đọc không hợp lệ.' });
+      return;
+    }
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 20_000);
+
+    try {
+      const audioBuffers: Buffer[] = [];
+      for (const chunk of chunks) {
+        const ttsUrl =
+          `https://translate.googleapis.com/translate_tts?ie=UTF-8&tl=vi&client=tw-ob&q=${encodeURIComponent(chunk)}`;
+        const upstream = await fetch(ttsUrl, {
+          method: 'GET',
+          headers: {
+            'User-Agent':
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+            Accept: 'audio/mpeg, audio/*;q=0.9',
+          },
+          signal: controller.signal,
+        });
+        if (!upstream.ok) {
+          throw new Error(`Dịch vụ đọc tiếng Việt phản hồi HTTP ${upstream.status}.`);
+        }
+        const arrBuf = await upstream.arrayBuffer();
+        if (arrBuf.byteLength > 0) {
+          audioBuffers.push(Buffer.from(arrBuf));
+        }
+      }
+
+      if (audioBuffers.length === 0) {
+        throw new Error('Không nhận được dữ liệu âm thanh tiếng Việt.');
+      }
+
+      const combinedAudio = Buffer.concat(audioBuffers);
+      res.setHeader('Content-Type', 'audio/mpeg');
+      res.setHeader('Content-Length', String(combinedAudio.length));
+      res.setHeader('Cache-Control', 'private, max-age=3600');
+      res.send(combinedAudio);
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.name === 'AbortError'
+          ? 'Quá thời gian tải giọng đọc tiếng Việt.'
+          : 'Không thể tạo giọng đọc tiếng Việt từ máy chủ lúc này.';
+      res.status(502).json({ error: msg });
+    } finally {
+      clearTimeout(timeoutId);
+    }
   });
 
   app.get('/api/inference-template', (_req, res) => {
