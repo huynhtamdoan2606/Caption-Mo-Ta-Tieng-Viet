@@ -48,8 +48,8 @@ interface CaptionStudioProps {
   onChangeCustomEndpoint: (url: string) => void;
   onGenerate: () => void;
   onOpenLightbox: () => void;
+  onOpenCamera: () => void;
   fileInputRef: React.RefObject<HTMLInputElement | null>;
-  cameraInputRef: React.RefObject<HTMLInputElement | null>;
   speechCommandRef: React.MutableRefObject<{ toggle: () => void; stop: () => void } | null>;
 }
 
@@ -71,8 +71,8 @@ export function CaptionStudio({
   onChangeCustomEndpoint,
   onGenerate,
   onOpenLightbox,
+  onOpenCamera,
   fileInputRef,
-  cameraInputRef,
   speechCommandRef,
 }: CaptionStudioProps) {
   const [isDragging, setIsDragging] = useState(false);
@@ -453,7 +453,7 @@ export function CaptionStudio({
                   </button>
                   <button
                     type="button"
-                    onClick={() => cameraInputRef.current?.click()}
+                    onClick={onOpenCamera}
                     className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-neutral-700 bg-white border border-neutral-200 hover:bg-neutral-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <Camera className="w-4 h-4" aria-hidden="true" />
@@ -538,7 +538,7 @@ export function CaptionStudio({
                   <div className="flex items-center gap-3 shrink-0">
                     <button
                       type="button"
-                      onClick={() => cameraInputRef.current?.click()}
+                      onClick={onOpenCamera}
                       className="text-xs font-medium text-neutral-700 hover:text-[#111318] hover:underline whitespace-nowrap cursor-pointer"
                     >
                       Chụp ảnh

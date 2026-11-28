@@ -5,6 +5,7 @@ import { HistoryView } from './components/HistoryView';
 import { ApiDocsView } from './components/ApiDocsView';
 import { ModelArchitectureView } from './components/ModelArchitectureView';
 import { ImageLightbox } from './components/ImageLightbox';
+import { CameraCaptureModal } from './components/CameraCaptureModal';
 import type {
   AccessibilityPreferences,
   ActiveTab,
@@ -124,6 +125,7 @@ export default function App() {
   const [result, setResult] = useState<CaptionResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [lightboxOpen, setLightboxOpen] = useState(false);
+  const [cameraOpen, setCameraOpen] = useState(false);
   const [history, setHistory] = useState<HistoryItem[]>(() => loadHistoryFromStorage());
   const [a11yPrefs, setA11yPrefs] = useState<AccessibilityPreferences>(() =>
     loadA11yPrefsFromStorage()
@@ -133,7 +135,6 @@ export default function App() {
   const [latestGeneratedAt, setLatestGeneratedAt] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const speechCommandRef = useRef<{ toggle: () => void; stop: () => void } | null>(null);
 
   const announce = useCallback((message: string) => {
@@ -286,9 +287,6 @@ export default function App() {
     setError(null);
     if (fileInputRef.current) {
       fileInputRef.current.value = '';
-    }
-    if (cameraInputRef.current) {
-      cameraInputRef.current.value = '';
     }
   }, []);
 
@@ -526,23 +524,6 @@ export default function App() {
         }}
       />
 
-      {/* Hidden direct camera input for mobile/laptop capture */}
-      <input
-        ref={cameraInputRef}
-        type="file"
-        accept="image/*"
-        capture="environment"
-        aria-label="Chụp ảnh trực tiếp từ camera"
-        className="sr-only"
-        onChange={(event) => {
-          const file = event.target.files?.[0];
-          if (file) {
-            handleSelectFile(file);
-          }
-          event.target.value = '';
-        }}
-      />
-
       <TopNav
         activeTab={activeTab}
         historyCount={history.length}
@@ -577,8 +558,8 @@ export default function App() {
             onChangeCustomEndpoint={setCustomEndpoint}
             onGenerate={handleGenerate}
             onOpenLightbox={() => setLightboxOpen(true)}
+            onOpenCamera={() => setCameraOpen(true)}
             fileInputRef={fileInputRef}
-            cameraInputRef={cameraInputRef}
             speechCommandRef={speechCommandRef}
           />
         ) : null}
@@ -613,6 +594,15 @@ export default function App() {
           title={selectedImage.name}
           caption={result?.caption}
           onClose={() => setLightboxOpen(false)}
+        />
+      ) : null}
+
+      {cameraOpen ? (
+        <CameraCaptureModal
+          onCapture={handleSelectFile}
+          onClose={() => setCameraOpen(false)}
+          onFallbackUpload={handleTriggerUpload}
+          onAnnounce={announce}
         />
       ) : null}
     </div>
