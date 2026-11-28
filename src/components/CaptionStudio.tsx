@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
+  Camera,
   Check,
   ChevronDown,
   ChevronUp,
@@ -38,6 +39,8 @@ interface CaptionStudioProps {
   isGenerating: boolean;
   result: CaptionResult | null;
   error: string | null;
+  autoReadEnabled: boolean;
+  latestGeneratedAt: string | null;
   onSelectFile: (file: File) => void;
   onSelectSample: (sample: SampleImage) => void;
   onClearImage: () => void;
@@ -46,6 +49,8 @@ interface CaptionStudioProps {
   onGenerate: () => void;
   onOpenLightbox: () => void;
   fileInputRef: React.RefObject<HTMLInputElement | null>;
+  cameraInputRef: React.RefObject<HTMLInputElement | null>;
+  speechCommandRef: React.MutableRefObject<{ toggle: () => void; stop: () => void } | null>;
 }
 
 const STYLES: CaptionStyle[] = ['natural', 'detailed', 'concise'];
@@ -57,6 +62,8 @@ export function CaptionStudio({
   isGenerating,
   result,
   error,
+  autoReadEnabled,
+  latestGeneratedAt,
   onSelectFile,
   onSelectSample,
   onClearImage,
@@ -65,6 +72,8 @@ export function CaptionStudio({
   onGenerate,
   onOpenLightbox,
   fileInputRef,
+  cameraInputRef,
+  speechCommandRef,
 }: CaptionStudioProps) {
   const [isDragging, setIsDragging] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -84,6 +93,7 @@ export function CaptionStudio({
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const audioCacheRef = useRef<{ text: string; url: string } | null>(null);
   const speechAbortRef = useRef<AbortController | null>(null);
+  const lastAutoReadStampRef = useRef<string | null>(null);
 
   useEffect(() => {
     setEndpointStatus(null);
@@ -330,6 +340,36 @@ export function CaptionStudio({
     }
   };
 
+  // Expose toggle/stop handlers to global keyboard shortcuts (Alt+R / Escape)
+  useEffect(() => {
+    speechCommandRef.current = {
+      toggle: () => {
+        void handleToggleSpeech();
+      },
+      stop: () => {
+        stopActiveSpeech();
+      },
+    };
+    return () => {
+      speechCommandRef.current = null;
+    };
+  });
+
+  // Automatically read freshly generated Vietnamese captions when Auto-Read mode is enabled
+  useEffect(() => {
+    if (
+      autoReadEnabled &&
+      result?.caption &&
+      latestGeneratedAt &&
+      result.createdAt === latestGeneratedAt &&
+      lastAutoReadStampRef.current !== latestGeneratedAt
+    ) {
+      lastAutoReadStampRef.current = latestGeneratedAt;
+      void handleToggleSpeech();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoReadEnabled, latestGeneratedAt, result?.createdAt]);
+
   const handleExportJson = () => {
     if (!result || !selectedImage) return;
     const payload = {
@@ -413,6 +453,14 @@ export function CaptionStudio({
                   </button>
                   <button
                     type="button"
+                    onClick={() => cameraInputRef.current?.click()}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-neutral-700 bg-white border border-neutral-200 hover:bg-neutral-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Camera className="w-4 h-4" aria-hidden="true" />
+                    <span>Chụp ảnh</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => onSelectSample(SAMPLE_IMAGES[0])}
                     className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium text-neutral-700 bg-white border border-neutral-200 hover:bg-neutral-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
@@ -487,13 +535,22 @@ export function CaptionStudio({
                       </>
                     ) : null}
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    className="text-xs font-medium text-[#1D4ED8] hover:underline whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    Đổi ảnh khác
-                  </button>
+                  <div className="flex items-center gap-3 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => cameraInputRef.current?.click()}
+                      className="text-xs font-medium text-neutral-700 hover:text-[#111318] hover:underline whitespace-nowrap cursor-pointer"
+                    >
+                      Chụp ảnh
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="text-xs font-medium text-[#1D4ED8] hover:underline whitespace-nowrap cursor-pointer"
+                    >
+                      Đổi ảnh khác
+                    </button>
+                  </div>
                 </div>
               </div>
             )}
@@ -710,7 +767,11 @@ export function CaptionStudio({
                     </div>
                   </div>
                 ) : result ? (
-                  <div className="space-y-5" data-testid="caption-result">
+                  <div
+                    className="space-y-5"
+                    data-testid="caption-result"
+                    aria-live="polite"
+                  >
                     {speechNotice ? (
                       <p role="status" className="text-xs text-amber-700 leading-relaxed">
                         {speechNotice}

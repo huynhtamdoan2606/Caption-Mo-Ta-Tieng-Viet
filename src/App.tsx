@@ -6,6 +6,7 @@ import { ApiDocsView } from './components/ApiDocsView';
 import { ModelArchitectureView } from './components/ModelArchitectureView';
 import { ImageLightbox } from './components/ImageLightbox';
 import type {
+  AccessibilityPreferences,
   ActiveTab,
   CaptionResult,
   CaptionStyle,
@@ -13,6 +14,13 @@ import type {
   SampleImage,
   SelectedImage,
 } from './types/caption';
+import {
+  ACCESSIBILITY_STORAGE_KEY,
+  DEFAULT_ACCESSIBILITY_PREFS,
+  buildScreenReaderAnnouncement,
+  parseAccessibilityPrefs,
+  resolveShortcutAction,
+} from './utils/accessibilityUtils';
 import {
   parseApiJsonResponse,
   parseCaptionResponse,
@@ -25,6 +33,14 @@ import {
 const HISTORY_STORAGE_KEY = 'vietcaption_history_v1';
 const CUSTOM_ENDPOINT_STORAGE_KEY = 'vietcaption_custom_endpoint_v1';
 const MAX_HISTORY_ITEMS = 30;
+
+function loadA11yPrefsFromStorage(): AccessibilityPreferences {
+  try {
+    return parseAccessibilityPrefs(window.localStorage.getItem(ACCESSIBILITY_STORAGE_KEY));
+  } catch {
+    return { ...DEFAULT_ACCESSIBILITY_PREFS };
+  }
+}
 
 function loadCustomEndpointFromStorage(): string {
   try {
@@ -109,8 +125,57 @@ export default function App() {
   const [error, setError] = useState<string | null>(null);
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [history, setHistory] = useState<HistoryItem[]>(() => loadHistoryFromStorage());
+  const [a11yPrefs, setA11yPrefs] = useState<AccessibilityPreferences>(() =>
+    loadA11yPrefsFromStorage()
+  );
+  const [a11yPanelOpen, setA11yPanelOpen] = useState(false);
+  const [announcement, setAnnouncement] = useState('');
+  const [latestGeneratedAt, setLatestGeneratedAt] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const cameraInputRef = useRef<HTMLInputElement | null>(null);
+  const speechCommandRef = useRef<{ toggle: () => void; stop: () => void } | null>(null);
+
+  const announce = useCallback((message: string) => {
+    // Clear then set so repeated announcements still trigger screen readers
+    setAnnouncement('');
+    window.setTimeout(() => setAnnouncement(message), 30);
+  }, []);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    root.classList.toggle('a11y-large-text', a11yPrefs.largeText);
+    root.classList.toggle('a11y-high-contrast', a11yPrefs.highContrast);
+    try {
+      window.localStorage.setItem(ACCESSIBILITY_STORAGE_KEY, JSON.stringify(a11yPrefs));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [a11yPrefs]);
+
+  const handleUpdateA11yPref = useCallback(
+    <K extends keyof AccessibilityPreferences>(key: K, value: AccessibilityPreferences[K]) => {
+      setA11yPrefs((prev) => ({ ...prev, [key]: value }));
+      const labels: Record<keyof AccessibilityPreferences, string> = {
+        autoRead: 'Tự động đọc mô tả',
+        largeText: 'Chế độ chữ lớn',
+        highContrast: 'Chế độ tương phản cao',
+      };
+      announce(
+        buildScreenReaderAnnouncement({
+          type: 'pref_changed',
+          label: labels[key],
+          enabled: Boolean(value),
+        })
+      );
+    },
+    [announce]
+  );
+
+  const handleResetA11yPrefs = useCallback(() => {
+    setA11yPrefs({ ...DEFAULT_ACCESSIBILITY_PREFS });
+    announce('Đã đặt lại tất cả tùy chọn trợ năng về mặc định.');
+  }, [announce]);
 
   useEffect(() => {
     const handlePopState = () => {
@@ -182,32 +247,37 @@ export default function App() {
         height: dims.height || undefined,
         isSample: false,
       });
+      announce(buildScreenReaderAnnouncement({ type: 'image_selected', name: file.name }));
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : 'Không thể tải tệp ảnh vừa chọn.'
-      );
+      const msg = err instanceof Error ? err.message : 'Không thể tải tệp ảnh vừa chọn.';
+      setError(msg);
+      announce(buildScreenReaderAnnouncement({ type: 'error', message: msg }));
     }
-  }, []);
+  }, [announce]);
 
-  const handleSelectSample = useCallback(async (sample: SampleImage) => {
-    setError(null);
-    setResult(null);
-    setSelectedFile(null);
-    setActiveTab('studio');
+  const handleSelectSample = useCallback(
+    async (sample: SampleImage) => {
+      setError(null);
+      setResult(null);
+      setSelectedFile(null);
+      setActiveTab('studio');
 
-    const dims = await measureImageDimensions(sample.src);
-    setSelectedImage({
-      id: sample.id,
-      name: sample.fileName,
-      src: sample.src,
-      mimeType: sample.mimeType,
-      sizeBytes: 0,
-      width: dims.width || undefined,
-      height: dims.height || undefined,
-      isSample: true,
-      sampleLocation: sample.location,
-    });
-  }, []);
+      const dims = await measureImageDimensions(sample.src);
+      setSelectedImage({
+        id: sample.id,
+        name: sample.fileName,
+        src: sample.src,
+        mimeType: sample.mimeType,
+        sizeBytes: 0,
+        width: dims.width || undefined,
+        height: dims.height || undefined,
+        isSample: true,
+        sampleLocation: sample.location,
+      });
+      announce(buildScreenReaderAnnouncement({ type: 'image_selected', name: sample.title }));
+    },
+    [announce]
+  );
 
   const handleClearImage = useCallback(() => {
     setSelectedImage(null);
@@ -216,6 +286,9 @@ export default function App() {
     setError(null);
     if (fileInputRef.current) {
       fileInputRef.current.value = '';
+    }
+    if (cameraInputRef.current) {
+      cameraInputRef.current.value = '';
     }
   }, []);
 
@@ -238,6 +311,7 @@ export default function App() {
 
     setIsGenerating(true);
     setError(null);
+    announce(buildScreenReaderAnnouncement({ type: 'generating' }));
 
     try {
       let imagePayload: Blob;
@@ -307,6 +381,8 @@ export default function App() {
 
       const parsed = parseCaptionResponse(rawJson, style);
       setResult(parsed);
+      setLatestGeneratedAt(parsed.createdAt);
+      announce(buildScreenReaderAnnouncement({ type: 'caption_ready', caption: parsed.caption }));
 
       const thumb = await createThumbnailDataUrl(selectedImage.src);
       const entry: HistoryItem = {
@@ -323,15 +399,70 @@ export default function App() {
       };
       setHistory((prev) => [entry, ...prev].slice(0, MAX_HISTORY_ITEMS));
     } catch (err) {
-      setError(
+      const msg =
         err instanceof Error
           ? err.message
-          : 'Không thể sinh mô tả ảnh lúc này. Vui lòng thử lại.'
-      );
+          : 'Không thể sinh mô tả ảnh lúc này. Vui lòng thử lại.';
+      setError(msg);
+      announce(buildScreenReaderAnnouncement({ type: 'error', message: msg }));
     } finally {
       setIsGenerating(false);
     }
-  }, [selectedImage, selectedFile, style, customEndpoint]);
+  }, [selectedImage, selectedFile, style, customEndpoint, announce]);
+
+  // Global accessibility keyboard shortcuts (Alt+U, Alt+G, Alt+R, Alt+A, Escape)
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      const action = resolveShortcutAction({
+        key: event.key,
+        altKey: event.altKey,
+        ctrlKey: event.ctrlKey,
+        metaKey: event.metaKey,
+        targetTagName: target?.tagName,
+        isContentEditable: target?.isContentEditable,
+      });
+      if (!action) return;
+
+      if (action === 'stop_speech') {
+        speechCommandRef.current?.stop();
+        if (a11yPanelOpen) {
+          setA11yPanelOpen(false);
+        }
+        return;
+      }
+
+      event.preventDefault();
+      if (action === 'upload') {
+        handleTriggerUpload();
+      } else if (action === 'generate') {
+        if (activeTab !== 'studio') {
+          handleSelectTab('studio');
+        }
+        if (selectedImage && !isGenerating) {
+          void handleGenerate();
+        } else if (!selectedImage) {
+          announce('Chưa có ảnh được chọn. Nhấn Alt cộng U để tải ảnh lên.');
+        }
+      } else if (action === 'toggle_speech') {
+        speechCommandRef.current?.toggle();
+      } else if (action === 'toggle_a11y') {
+        setA11yPanelOpen((prev) => !prev);
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [
+    a11yPanelOpen,
+    activeTab,
+    announce,
+    handleGenerate,
+    handleSelectTab,
+    handleTriggerUpload,
+    isGenerating,
+    selectedImage,
+  ]);
 
   const handleOpenHistoryItem = useCallback(async (item: HistoryItem) => {
     const dims = await measureImageDimensions(item.thumbnailSrc);
@@ -369,6 +500,16 @@ export default function App() {
 
   return (
     <div className="min-h-screen flex flex-col bg-[#FAFAFA] text-[#111318]">
+      {/* Screen-reader live announcement region (NVDA / VoiceOver / TalkBack) */}
+      <div
+        role="status"
+        aria-live="assertive"
+        aria-atomic="true"
+        className="sr-only"
+      >
+        {announcement}
+      </div>
+
       {/* Hidden global file input shared by TopNav CTA & Studio dropzone */}
       <input
         ref={fileInputRef}
@@ -385,14 +526,40 @@ export default function App() {
         }}
       />
 
+      {/* Hidden direct camera input for mobile/laptop capture */}
+      <input
+        ref={cameraInputRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        aria-label="Chụp ảnh trực tiếp từ camera"
+        className="sr-only"
+        onChange={(event) => {
+          const file = event.target.files?.[0];
+          if (file) {
+            handleSelectFile(file);
+          }
+          event.target.value = '';
+        }}
+      />
+
       <TopNav
         activeTab={activeTab}
         historyCount={history.length}
+        a11yPrefs={a11yPrefs}
+        a11yPanelOpen={a11yPanelOpen}
         onSelectTab={handleSelectTab}
         onTriggerUpload={handleTriggerUpload}
+        onToggleA11yPanel={() => setA11yPanelOpen((prev) => !prev)}
+        onUpdateA11yPref={handleUpdateA11yPref}
+        onResetA11yPrefs={handleResetA11yPrefs}
       />
 
-      <main className="flex-1 max-w-[1360px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-7">
+      <main
+        id="main-content"
+        tabIndex={-1}
+        className="flex-1 max-w-[1360px] w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-7 outline-none"
+      >
         {activeTab === 'studio' ? (
           <CaptionStudio
             selectedImage={selectedImage}
@@ -401,6 +568,8 @@ export default function App() {
             isGenerating={isGenerating}
             result={result}
             error={error}
+            autoReadEnabled={a11yPrefs.autoRead}
+            latestGeneratedAt={latestGeneratedAt}
             onSelectFile={handleSelectFile}
             onSelectSample={handleSelectSample}
             onClearImage={handleClearImage}
@@ -409,6 +578,8 @@ export default function App() {
             onGenerate={handleGenerate}
             onOpenLightbox={() => setLightboxOpen(true)}
             fileInputRef={fileInputRef}
+            cameraInputRef={cameraInputRef}
+            speechCommandRef={speechCommandRef}
           />
         ) : null}
 

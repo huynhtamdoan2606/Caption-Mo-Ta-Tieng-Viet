@@ -33,6 +33,76 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Accessibility: Large Text Mode for Low Vision */
+html.a11y-large-text {
+  font-size: 118.75%;
+}
+
+html.a11y-large-text body {
+  line-height: 1.65;
+}
+
+/* Accessibility: High Contrast Mode (WCAG AAA ink & boundary contrast) */
+html.a11y-high-contrast,
+html.a11y-high-contrast body {
+  background-color: #ffffff !important;
+  color: #000000 !important;
+}
+
+html.a11y-high-contrast .bg-\[\#FAFAFA\] {
+  background-color: #ffffff !important;
+}
+
+html.a11y-high-contrast .bg-neutral-100 {
+  background-color: #e5e7eb !important;
+}
+
+html.a11y-high-contrast .text-neutral-400,
+html.a11y-high-contrast .text-neutral-500,
+html.a11y-high-contrast .text-neutral-600,
+html.a11y-high-contrast .text-neutral-700 {
+  color: #111111 !important;
+}
+
+html.a11y-high-contrast .border-neutral-100,
+html.a11y-high-contrast .border-neutral-200,
+html.a11y-high-contrast .border-neutral-300 {
+  border-color: #111111 !important;
+}
+
+html.a11y-high-contrast .bg-\[\#1D4ED8\]:not(:disabled) {
+  background-color: #0a33a6 !important;
+}
+
+html.a11y-high-contrast button:disabled {
+  background-color: #e5e7eb !important;
+  color: #1f2937 !important;
+  border: 1.5px solid #374151 !important;
+}
+
+html.a11y-high-contrast [role='group'] {
+  border: 1.5px solid #111111 !important;
+}
+
+html.a11y-high-contrast [role='group'] button[aria-pressed='true'] {
+  border: 1.5px solid #111111 !important;
+  font-weight: 700 !important;
+}
+
+html.a11y-high-contrast .text-\[\#1D4ED8\] {
+  color: #0a33a6 !important;
+}
+
+html.a11y-high-contrast button:focus-visible,
+html.a11y-high-contrast a:focus-visible,
+html.a11y-high-contrast input:focus-visible,
+html.a11y-high-contrast select:focus-visible,
+html.a11y-high-contrast textarea:focus-visible {
+  outline: 3px solid #000000 !important;
+  outline-offset: 2px !important;
+  box-shadow: 0 0 0 5px #facc15 !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

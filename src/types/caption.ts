@@ -4,6 +4,12 @@ export type InferenceEngine = 'cloud' | 'custom';
 
 export type ActiveTab = 'studio' | 'history' | 'api' | 'architecture';
 
+export interface AccessibilityPreferences {
+  autoRead: boolean;
+  highContrast: boolean;
+  largeText: boolean;
+}
+
 export interface SelectedImage {
   id: string;
   name: string;
